@@ -3781,8 +3781,9 @@ end
 
 --- Open a tab page listing everything uncommitted, or go to the one already
 --- open for the repository. A second tab page on the same repository would show
---- nothing the first does not. Going back to it leaves its origin alone: `gf`
---- keeps opening files where the session was first opened from.
+--- nothing the first does not. Going back to it leaves its origin alone while
+--- that is open: `gf` keeps opening files where the session was first opened
+--- from. Once it is closed, the tab page gone back from takes its place.
 --- @return gitview.Session?
 function M.open()
   local root = source.repo_root()
@@ -3791,6 +3792,10 @@ function M.open()
   end
   for _, s in pairs(M.sessions) do
     if s.root == root then
+      local current = vim.api.nvim_get_current_tabpage()
+      if not vim.api.nvim_tabpage_is_valid(s.origin) and not M.sessions[current] then
+        s.origin = current
+      end
       vim.api.nvim_set_current_tabpage(s.tab)
       return s
     end
