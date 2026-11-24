@@ -28,7 +28,7 @@ local M = {}
 --- @field tab integer tab page handle
 --- @field root string repository root, resolved once
 --- @field origin integer tab page `gf` opens files in: the one the session was
----        opened from, or the one opened in its place once that is gone
+---        opened from, or the one that took its place once that is gone
 --- @field files_win integer
 --- @field files_buf integer
 --- @field commits_win integer
@@ -2912,15 +2912,42 @@ function M.close(s)
   end
 end
 
+--- The tab page closest to the session's that holds no session, looking before it
+--- first.
+--- @param s gitview.Session
+--- @return integer?
+local function nearest_tab(s)
+  local tabs = vim.api.nvim_list_tabpages()
+  local at = vim.fn.index(tabs, s.tab) + 1
+  for i = at - 1, 1, -1 do
+    if not M.sessions[tabs[i]] then
+      return tabs[i]
+    end
+  end
+  for i = at + 1, #tabs do
+    if not M.sessions[tabs[i]] then
+      return tabs[i]
+    end
+  end
+end
+
+--- @param s gitview.Session
+--- @return integer
+local function new_tab_before(s)
+  vim.api.nvim_set_current_tabpage(s.tab)
+  vim.cmd('-tabnew')
+  return vim.api.nvim_get_current_tabpage()
+end
+
 --- Open a file of the working tree in the tab page the session was opened from,
 --- leaving the session as it is.
 ---
 --- The point is a look at the whole file while reading its diff, so the session
 --- stays open to come back to. The file goes into whichever window that tab page
 --- last had the cursor in; if that window cannot take it — it is pinned to its
---- buffer, or holds unsaved changes — the error says so there. A tab page closed
---- since is replaced by a new one just before the session's, which later files
---- then go to as well.
+--- buffer, or holds unsaved changes — the error says so there. Once that tab
+--- page is closed, the nearest other one takes its place, preferring those before
+--- the session's; a new one is opened just before it only when there is none.
 ---
 --- The line may come from a commit, and so name a line of the file as it was
 --- then. That is accepted: it is usually close, and the file is what was asked for.
@@ -2933,13 +2960,10 @@ function M.open_file(s, path, lnum, at)
     util.warn(('%s is not in the working tree'):format(vim.fs.relpath(s.root, path) or path))
     return
   end
-  if vim.api.nvim_tabpage_is_valid(s.origin) then
-    vim.api.nvim_set_current_tabpage(s.origin)
-  else
-    vim.api.nvim_set_current_tabpage(s.tab)
-    vim.cmd('-tabnew')
-    s.origin = vim.api.nvim_get_current_tabpage()
+  if not vim.api.nvim_tabpage_is_valid(s.origin) then
+    s.origin = nearest_tab(s) or new_tab_before(s)
   end
+  vim.api.nvim_set_current_tabpage(s.origin)
   local ok, err = pcall(keymap.edit_at, path, lnum, at)
   if not ok then
     -- `vim.cmd` wraps the Ex error in where it was raised from, which says

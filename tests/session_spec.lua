@@ -107,6 +107,25 @@ test('session: names no buffer after a directory of the same name', function()
   end)
 end)
 
+--- Close a tab page standing in for the one the session was opened from.
+--- @return integer the closed tab page
+local function closed_tab()
+  vim.cmd.tabnew()
+  local gone = vim.api.nvim_get_current_tabpage()
+  vim.cmd.tabclose()
+  return gone
+end
+
+--- Open a tab page next to the session's.
+--- @param s gitview.Session
+--- @param where string `-` for before it, empty for after it
+--- @return integer
+local function tab_beside(s, where)
+  vim.api.nvim_set_current_tabpage(s.tab)
+  vim.cmd(where .. 'tabnew')
+  return vim.api.nvim_get_current_tabpage()
+end
+
 test('session: opening again from elsewhere goes to the open session', function()
   with_session(base, function(s, repo)
     local origin = s.origin
@@ -1671,22 +1690,41 @@ test('session: `gf` on a file header opens the file at its top', function()
   end)
 end)
 
-test('session: `gf` opens a new tab page when its own has been closed', function()
+test('session: `gf` goes to the nearest tab page before the session once its own is closed', function()
   with_session(base, function(s)
-    vim.cmd.tabnew()
-    local gone = vim.api.nvim_get_current_tabpage()
-    vim.cmd.tabclose()
-    s.origin = gone
-    vim.api.nvim_set_current_tabpage(s.tab)
-    local before = #vim.api.nvim_list_tabpages()
+    s.origin = closed_tab()
+    local before = tab_beside(s, '-')
+    local after = tab_beside(s, '')
+    local count = #vim.api.nvim_list_tabpages()
     eq('edit.txt', (press_gf(s, s.files_win)))
-    eq(before + 1, #vim.api.nvim_list_tabpages())
-    -- it stands just before the session's, and is used from then on
-    local tabs = vim.api.nvim_list_tabpages()
-    local at = vim.fn.index(tabs, s.tab)
-    eq(tabs[at], s.origin)
-    vim.api.nvim_set_current_tabpage(s.origin)
+    eq(count, #vim.api.nvim_list_tabpages())
+    eq(before, s.origin)
+    vim.api.nvim_set_current_tabpage(after)
     vim.cmd.tabclose()
+    vim.api.nvim_set_current_tabpage(before)
+    vim.cmd.tabclose()
+  end)
+end)
+
+test('session: `gf` goes to the nearest tab page after the session when none is before', function()
+  with_session(base, function(s)
+    s.origin = closed_tab()
+    vim.api.nvim_set_current_tabpage(s.tab)
+    vim.cmd.tabmove(0)
+    local after = tab_beside(s, '')
+    eq('edit.txt', (press_gf(s, s.files_win)))
+    eq(after, s.origin)
+    vim.cmd.tabclose()
+  end)
+end)
+
+test('session: `gf` opens a new tab page when no other is left', function()
+  with_session(base, function(s)
+    vim.api.nvim_set_current_tabpage(s.tab)
+    vim.cmd.tabonly()
+    eq('edit.txt', (press_gf(s, s.files_win)))
+    -- it stands just before the session's
+    eq({ s.origin, s.tab }, vim.api.nvim_list_tabpages())
   end)
 end)
 
