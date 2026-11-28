@@ -42,6 +42,10 @@ local PANES = {
   files = {
     { 'gf', actions.open_file, 'open the file under the cursor in the previous tab page' },
     { '<CR>', actions.focus_diff, 'focus the diff' },
+    -- `c` and the pane's initial, the change operator meaning nothing in a
+    -- buffer that cannot be modified.
+    { 'cc', actions.focus_commits, 'focus the commits' },
+    { 'cd', actions.focus_diff, 'focus the diff' },
     { '<BS>', actions.end_review, 'end the review', fallback = true },
     -- Point `gr` to the commits pane, where the ranges are chosen, rather than
     -- leave it to Neovim's own `gr` keys.
@@ -79,6 +83,8 @@ local PANES = {
       'look into the commit or range, or focus the diff',
     },
     { '<BS>', actions.back_out, 'back out of the commit', fallback = true },
+    { 'cf', actions.focus_files, 'focus the files' },
+    { 'cd', actions.focus_diff, 'focus the diff' },
     { 'm', actions.start_range, 'mark this commit as the far end of a range' },
     -- `g` and a letter, as the other keys that change what the session is
     -- doing rather than act on a row. Mapped with `<nowait>`, so that Neovim's
@@ -103,6 +109,8 @@ local PANES = {
   },
 
   diff = {
+    { 'cf', actions.focus_files, 'focus the files' },
+    { 'cc', actions.focus_commits, 'focus the commits' },
     { ']c', actions.next_hunk, 'next hunk' },
     { '[c', actions.prev_hunk, 'previous hunk' },
     { ']f', actions.next_file, 'next file' },
