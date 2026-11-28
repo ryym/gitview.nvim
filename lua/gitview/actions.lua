@@ -143,18 +143,36 @@ local function options(action, opts, types)
   return opts
 end
 
-local LISTS = { files = true, commits = true }
 local ALL = { files = true, commits = true, diff = true }
+
+--- @param pane gitview.Pane
+--- @return boolean
+local function focus(pane)
+  local s, from = current_pane()
+  if not s or not from or from == pane then
+    return false
+  end
+  leave_visual()
+  vim.api.nvim_set_current_win(s[pane .. '_win'])
+  return true
+end
+
+--- Focus the files pane.
+--- @return boolean
+function M.focus_files()
+  return focus('files')
+end
+
+--- Focus the commits pane.
+--- @return boolean
+function M.focus_commits()
+  return focus('commits')
+end
 
 --- Focus the diff pane.
 --- @return boolean
 function M.focus_diff()
-  local s = at_cursor(LISTS)
-  if not s then
-    return false
-  end
-  vim.api.nvim_set_current_win(s.diff_win)
-  return true
+  return focus('diff')
 end
 
 --- Look into the commit, or the range, under the cursor: its files replace the
