@@ -17,6 +17,17 @@ test('each tab is a level whatever the width', function()
   eq({ 0, 4, 8 }, indent.columns('\t\t\t', 2, 4))
 end)
 
+test('the width is the step lines are most often indented by', function()
+  eq(2, indent.estimate({ 'a', '  b', '    c', '  d', '    e', '      f' }))
+  eq(4, indent.estimate({ 'a', '    b', '        c', '    d', '        e' }))
+end)
+
+test('single-column steps and tabs do not count towards the width', function()
+  local jsdoc = { '/**', ' * a', ' * b', ' */', 'f() {', '    x', '}' }
+  eq(4, indent.estimate(jsdoc))
+  eq(nil, indent.estimate({ 'a', '\tb', '\t\tc' }))
+end)
+
 --- Show the diff of `old` and `new` in the current window and return what the
 --- text area holds of each row, guides drawn as `|`.
 --- @param old string[]
@@ -88,4 +99,11 @@ test('guides scroll with the text, and a wrapped window does not scroll', functi
   config.values.indent_widths = {}
   eq(' | b', scrolled[2])
   eq('| | | b', wrapped[2])
+end)
+
+test('a file with no configured width is drawn by its estimated one', function()
+  local old = { 'a', '   b', '      c', '   d', '      e' }
+  local new = vim.deepcopy(old)
+  new[1] = 'A'
+  eq('|  |  c', screen(old, new, 'gvtest')[4])
 end)

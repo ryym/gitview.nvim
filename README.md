@@ -339,7 +339,8 @@ require('gitview').setup({
   A language without a Tree-sitter parser is highlighted through its
   Vim syntax file. Some are slow to load, especially with many highlight groups defined.
 - **`indent_widths`**: How many columns a level of space indentation takes, by filetype,
-  such as `{ lua = 2, python = 4 }`. A tab is always a level of its own.
+  such as `{ lua = 2, python = 4 }`. A filetype not listed is judged by the first lines of
+  each file. A tab is always a level of its own.
 
 ### Commands
 

@@ -338,12 +338,35 @@ local function guide_lead(view, row)
   return shallower
 end
 
+--- Enough rows to tell a file's indentation by, few enough that a large file
+--- costs no more than a small one.
+local ESTIMATE_ROWS = 1000
+
+--- @type table<gitview.File, integer|false>
+local estimated_widths = setmetatable({}, { __mode = 'k' })
+
 --- @param view gitview.View
 --- @param file integer
 --- @param buf integer
 --- @return integer
 local function indent_width(view, file, buf)
-  return config.values.indent_widths[view.files[file].ft] or vim.bo[buf].shiftwidth
+  local f = view.files[file]
+  local width = config.values.indent_widths[f.ft]
+  if width then
+    return width
+  end
+  if estimated_widths[f] == nil then
+    local texts = {}
+    for row = f.row + 1, f.row + ESTIMATE_ROWS do
+      local l = source_line(view, file, row)
+      if not l then
+        break
+      end
+      texts[#texts + 1] = l.text
+    end
+    estimated_widths[f] = indent.estimate(texts) or false
+  end
+  return estimated_widths[f] or vim.bo[buf].shiftwidth
 end
 
 --- State of the window being redrawn, for `on_line`.
