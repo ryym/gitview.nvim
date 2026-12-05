@@ -1,9 +1,8 @@
 --- Everything a view is built from: which files differ, the contents of each
---- version, and the filetype to highlight them with.
+--- version, and the filetype of each file.
 ---
 --- This is the only part of the pipeline that reads git and the editor. What it
 --- hands back is plain data, so `view.build` has nothing left to look up.
-local config = require('gitview.config')
 local git = require('gitview.git')
 local status = require('gitview.status')
 local util = require('gitview.util')
@@ -15,7 +14,7 @@ local M = {}
 --- @field label string
 --- @field name_end integer? see `status.label`
 --- @field ft string filetype, resolved here so that building a view needs no
----       editor state. Empty for a file that is not to be highlighted.
+---       editor state
 --- @field old_lines string[]
 --- @field new_lines string[]
 --- @field index_lines string[]? given only for a mixed view; see gitview.diff.mixed
@@ -42,27 +41,14 @@ function M.working_lines(path)
   return vim.fn.readfile(path)
 end
 
---- The filetype to highlight `path` with, or `''` when it is not to be
---- highlighted.
----
---- A filetype listed in `no_highlight_filetypes` counts as none. Highlighting a language
---- without a Tree-sitter parser means loading its syntax file into every ghost
---- buffer, and some are costly enough that a view of many such files is slow to
---- open; dropping the filetype here is what leaves the ghost buffers bare.
 --- @param path string
 --- @return string filetype
 function M.filetype_of(path)
   local buf = vim.fn.bufnr(path)
-  local ft
   if buf ~= -1 and vim.bo[buf].filetype ~= '' then
-    ft = vim.bo[buf].filetype
-  else
-    ft = vim.filetype.match({ filename = path }) or ''
+    return vim.bo[buf].filetype
   end
-  if vim.tbl_contains(config.values.no_highlight_filetypes, ft) then
-    return ''
-  end
-  return ft
+  return vim.filetype.match({ filename = path }) or ''
 end
 
 --- The repository Gitview acts on, as `git.current_root` finds it, saying so

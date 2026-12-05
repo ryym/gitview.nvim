@@ -35,7 +35,7 @@ end
 --- @field old_buf integer ghost buffer holding the old version
 --- @field new_buf integer ghost buffer holding the new version
 --- @field index_buf integer? ghost buffer holding the index version, mixed views only
---- @field ft string filetype, `''` when it is not highlighted
+--- @field ft string filetype
 --- @field lang string language for highlight collection
 --- @field row integer 1-based row of this file's header line
 --- @field conflicts integer? how many conflicts an unmerged file has, which its

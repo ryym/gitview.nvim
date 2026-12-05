@@ -174,15 +174,30 @@ test('a ghost buffer sets syntax alone when the legacy path is needed', function
   assert(next(hl.collect(buf, 'perl')), 'legacy highlights should still work')
 end)
 
-test('a filetype listed in no_highlight_filetypes counts as none', function()
+test('a filetype listed in no_highlight_filetypes is not highlighted', function()
   local config = require('gitview.config')
-  local source = require('gitview.diff.source')
+  local vlib = require('gitview.diff.view')
+  --- @param ft string
+  local function file_of(ft)
+    local view = assert(vlib.build({
+      {
+        path = '/tmp/a',
+        label = 'a',
+        ft = ft,
+        old_lines = { 'a {}' },
+        new_lines = { 'b {}' },
+      },
+    }, 'HEAD', 3, { algorithm = 'histogram' }))
+    local f = view.files[1]
+    vlib.dispose(view)
+    return f
+  end
   local kept = config.values.no_highlight_filetypes
-  eq('scss', source.filetype_of('/tmp/a.scss'))
   config.values.no_highlight_filetypes = { 'scss' }
-  eq('', source.filetype_of('/tmp/a.scss'))
-  eq('css', source.filetype_of('/tmp/a.css'))
+  local scss, css = file_of('scss'), file_of('css')
   config.values.no_highlight_filetypes = kept
+  eq({ 'scss', '' }, { scss.ft, scss.lang })
+  eq({ 'css', 'css' }, { css.ft, css.lang })
 end)
 
 test('a ghost buffer with no filetype is left unhighlighted', function()
