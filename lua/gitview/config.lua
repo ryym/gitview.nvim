@@ -16,6 +16,9 @@ local M = {}
 --- @field no_highlight_filetypes string[] filetypes shown without syntax highlighting
 --- @field file_list_style 'flat'|'tree' whether the sidebar lists files by their
 ---        paths alone or as a tree of directories
+--- @field indent_guides boolean whether the diff draws indent guides
+--- @field indent_widths table<string, integer> columns a level of space
+---        indentation takes, by filetype
 --- @field default_keymaps boolean whether a session's panes are given the
 ---        default keys; without them every key is the user's to map
 
@@ -31,6 +34,8 @@ M.values = {
   commits_height_ratio = 0.4,
   no_highlight_filetypes = {},
   file_list_style = 'tree',
+  indent_guides = true,
+  indent_widths = {},
   default_keymaps = true,
 }
 

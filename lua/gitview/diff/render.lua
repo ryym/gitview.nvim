@@ -1,5 +1,7 @@
 local color = require('gitview.diff.color')
+local config = require('gitview.config')
 local hl = require('gitview.diff.highlight')
+local indent = require('gitview.diff.indent')
 local util = require('gitview.util')
 local worddiff = require('gitview.diff.worddiff')
 local dlib = require('gitview.diff.lines')
@@ -33,6 +35,7 @@ end
 --- @field old_buf integer ghost buffer holding the old version
 --- @field new_buf integer ghost buffer holding the new version
 --- @field index_buf integer? ghost buffer holding the index version, mixed views only
+--- @field ft string filetype, `''` when it is not highlighted
 --- @field lang string language for highlight collection
 --- @field row integer 1-based row of this file's header line
 --- @field conflicts integer? how many conflicts an unmerged file has, which its
@@ -175,6 +178,7 @@ local highlights = util.highlights('gitview.highlights', function(set)
   -- drops its attributes, the bold among them.
   set('GitviewWinBarText', { nocombine = true })
   set('GitviewSkipped', { link = 'Comment' })
+  set('GitviewIndentGuide', { link = 'Whitespace' })
   -- A count is text to read, so its color goes on the text, and it has to keep
   -- it on the header's band, which replaces any background.
   set('GitviewStatAdd', util.text_color('add'))
@@ -288,6 +292,95 @@ vim.api.nvim_set_decoration_provider(ns_cursor, {
         -- over the changed words too: it leaves their colors alone
         priority = 300,
       })
+    end
+  end,
+})
+
+local ns_indent = vim.api.nvim_create_namespace('gitview.diff.indent')
+
+--- @param view gitview.View
+--- @param file integer
+--- @param row integer 1-based
+--- @return gitview.Line?
+local function source_line(view, file, row)
+  local l = view.lines[row]
+  if l and l.file == file and dlib.source_kinds[l.kind] then
+    return l
+  end
+end
+
+--- The leading whitespace a row's guides follow. A blank row takes the
+--- shallower of the rows around it, so that guides run through it.
+--- @param view gitview.View
+--- @param row integer 1-based
+--- @return string
+local function guide_lead(view, row)
+  local l = view.lines[row]
+  if l.text:find('%S') then
+    return indent.lead(l.text)
+  end
+  local shallower
+  for _, step in ipairs({ -1, 1 }) do
+    local r = row + step
+    local n = source_line(view, l.file, r)
+    while n and not n.text:find('%S') do
+      r = r + step
+      n = source_line(view, l.file, r)
+    end
+    if not n then
+      return ''
+    end
+    local lead = indent.lead(n.text)
+    if not shallower or #lead < #shallower then
+      shallower = lead
+    end
+  end
+  return shallower
+end
+
+--- @param view gitview.View
+--- @param file integer
+--- @param buf integer
+--- @return integer
+local function indent_width(view, file, buf)
+  return config.values.indent_widths[view.files[file].ft] or vim.bo[buf].shiftwidth
+end
+
+--- State of the window being redrawn, for `on_line`.
+--- @type {leftcol:integer, tabstop:integer}?
+local guide_win
+
+-- Drawn as the screen is, so that only the rows shown cost anything: the buffer
+-- holds every unchanged line of each file, folded.
+vim.api.nvim_set_decoration_provider(ns_indent, {
+  on_win = function(_, win, buf)
+    guide_win = nil
+    if not config.values.indent_guides or not views[buf] then
+      return false
+    end
+    guide_win = {
+      -- a wrapped window keeps its 'leftcol' but does not scroll by it
+      leftcol = vim.wo[win].wrap and 0 or vim.api.nvim_win_call(win, vim.fn.winsaveview).leftcol,
+      tabstop = vim.bo[buf].tabstop,
+    }
+  end,
+  on_line = function(_, _, buf, row)
+    local view = views[buf]
+    local l = view and source_line(view, view.lines[row + 1].file, row + 1)
+    if not l or not guide_win then
+      return
+    end
+    local width = indent_width(view, l.file, buf)
+    for _, col in ipairs(indent.columns(guide_lead(view, row + 1), width, guide_win.tabstop)) do
+      if col >= guide_win.leftcol then
+        vim.api.nvim_buf_set_extmark(buf, ns_indent, row, 0, {
+          virt_text = { { '│', 'GitviewIndentGuide' } },
+          -- by column rather than byte, so that a blank row has a place for it
+          virt_text_win_col = col - guide_win.leftcol,
+          hl_mode = 'combine',
+          ephemeral = true,
+        })
+      end
     end
   end,
 })

@@ -307,6 +307,8 @@ require('gitview').setup({
   commit_count = 100,
   commits_height_ratio = 0.4,
   no_highlight_filetypes = {},
+  indent_guides = true,
+  indent_widths = {},
   default_keymaps = true,
 })
 ```
@@ -325,6 +327,8 @@ require('gitview').setup({
 | `commit_count`           | how many recent commits it initially lists                                |
 | `commits_height_ratio`   | share of the sidebar height the commit list takes                         |
 | `no_highlight_filetypes` | filetypes left unhighlighted; see below                                   |
+| `indent_guides`          | whether to draw indent guides in the diff                                 |
+| `indent_widths`          | indent width of each filetype for the guides; see below                   |
 | `default_keymaps`        | whether to define default key mappings                                    |
 
 [diffopt]: https://neovim.io/doc/user/options/#'diffopt'
@@ -334,6 +338,8 @@ require('gitview').setup({
 - **`no_highlight_filetypes`**: Skip syntax highlight in the diff for the specified filetypes.
   A language without a Tree-sitter parser is highlighted through its
   Vim syntax file. Some are slow to load, especially with many highlight groups defined.
+- **`indent_widths`**: How many columns a level of space indentation takes, by filetype,
+  such as `{ lua = 2, python = 4 }`. A tab is always a level of its own.
 
 ### Commands
 
@@ -400,6 +406,7 @@ Gitview uses the following highlight groups. Defining any of them yourself takes
 | where             | groups                                                                                                                                                      |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | the diff          | `GitviewAdd`, `GitviewDelete`, `GitviewAddText`, `GitviewDeleteText`                                                                                        |
+| indent guides     | `GitviewIndentGuide`                                                                                                                                        |
 | the gutter        | `GitviewOldLnum`, `GitviewNewLnum`, `GitviewAddLnum`, `GitviewDeleteLnum`, `GitviewFoldBar`                                                                 |
 | staged lines      | `GitviewStagedAdd`, `GitviewStagedDelete`, `GitviewStagedAddText`, `GitviewStagedDeleteText`, `GitviewStagedAddBar`, `GitviewStagedDeleteBar`               |
 | conflicted lines  | `GitviewConflictOurs`, `GitviewConflictTheirs`, `GitviewConflictBase`                                                                                       |

@@ -69,6 +69,7 @@ function M.build(sources, rev, context, diff_opts)
         old_buf = hl.ghost_buffer(src.old_lines, ft, lang),
         new_buf = hl.ghost_buffer(src.new_lines, ft, lang),
         index_buf = src.index_lines and hl.ghost_buffer(src.index_lines, ft, lang),
+        ft = ft,
         lang = lang,
         row = offset,
         conflicts = src.conflicted and #fhunks or nil,
