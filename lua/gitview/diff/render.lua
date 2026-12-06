@@ -370,7 +370,7 @@ local function indent_width(view, file, buf)
 end
 
 --- State of the window being redrawn, for `on_line`.
---- @type {leftcol:integer, tabstop:integer}?
+--- @type {leftcol:integer, tabstop:integer, char:string}?
 local guide_win
 
 -- Drawn as the screen is, so that only the rows shown cost anything: the buffer
@@ -385,6 +385,7 @@ vim.api.nvim_set_decoration_provider(ns_indent, {
       -- a wrapped window keeps its 'leftcol' but does not scroll by it
       leftcol = vim.wo[win].wrap and 0 or vim.api.nvim_win_call(win, vim.fn.winsaveview).leftcol,
       tabstop = vim.bo[buf].tabstop,
+      char = config.values.indent_guide_char,
     }
   end,
   on_line = function(_, _, buf, row)
@@ -397,7 +398,7 @@ vim.api.nvim_set_decoration_provider(ns_indent, {
     for _, col in ipairs(indent.columns(guide_lead(view, row + 1), width, guide_win.tabstop)) do
       if col >= guide_win.leftcol then
         vim.api.nvim_buf_set_extmark(buf, ns_indent, row, 0, {
-          virt_text = { { '│', 'GitviewIndentGuide' } },
+          virt_text = { { guide_win.char, 'GitviewIndentGuide' } },
           -- by column rather than byte, so that a blank row has a place for it
           virt_text_win_col = col - guide_win.leftcol,
           hl_mode = 'combine',

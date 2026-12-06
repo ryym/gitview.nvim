@@ -73,7 +73,7 @@ local function screen(old, new, ft, leftcol)
     local s = {}
     for c = 1, 12 do
       local ch = vim.fn.screenstring(info.winrow + r - 1, info.wincol + info.textoff + c - 1)
-      s[c] = ch == '│' and '|' or ch
+      s[c] = ch == config.values.indent_guide_char and '|' or ch
     end
     rows[r] = (table.concat(s):gsub('%s+$', ''))
   end

@@ -19,6 +19,7 @@ local M = {}
 --- @field indent_guides boolean whether the diff draws indent guides
 --- @field indent_widths table<string, integer> columns a level of space
 ---        indentation takes, by filetype
+--- @field indent_guide_char string what a guide is drawn with
 --- @field default_keymaps boolean whether a session's panes are given the
 ---        default keys; without them every key is the user's to map
 
@@ -36,6 +37,7 @@ M.values = {
   file_list_style = 'tree',
   indent_guides = true,
   indent_widths = {},
+  indent_guide_char = '▏',
   default_keymaps = true,
 }
 

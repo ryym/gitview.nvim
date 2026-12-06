@@ -309,6 +309,7 @@ require('gitview').setup({
   no_highlight_filetypes = {},
   indent_guides = true,
   indent_widths = {},
+  indent_guide_char = '▏',
   default_keymaps = true,
 })
 ```
@@ -329,6 +330,7 @@ require('gitview').setup({
 | `no_highlight_filetypes` | filetypes left unhighlighted; see below                                   |
 | `indent_guides`          | whether to draw indent guides in the diff                                 |
 | `indent_widths`          | indent width of each filetype for the guides; see below                   |
+| `indent_guide_char`      | the character indent guides are drawn with                                |
 | `default_keymaps`        | whether to define default key mappings                                    |
 
 [diffopt]: https://neovim.io/doc/user/options/#'diffopt'
