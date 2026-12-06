@@ -107,3 +107,10 @@ test('a file with no configured width is drawn by its estimated one', function()
   new[1] = 'A'
   eq('|  |  c', screen(old, new, 'gvtest')[4])
 end)
+
+test('a filetype listed in no_indent_guide_filetypes gets no guides', function()
+  local old = { 'a', '  b', '    c', '  d', '    e' }
+  local new = vim.deepcopy(old)
+  new[1] = 'A'
+  eq('    c', screen(old, new, 'markdown')[4])
+end)

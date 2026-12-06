@@ -310,28 +310,30 @@ require('gitview').setup({
   indent_guides = true,
   indent_widths = {},
   indent_guide_char = '▏',
+  no_indent_guide_filetypes = { 'markdown', 'text', 'rst', 'asciidoc', 'org' },
   default_keymaps = true,
 })
 ```
 
 ### Options
 
-| option                   | what it sets                                                              |
-| ------------------------ | ------------------------------------------------------------------------- |
-| `diff_context`           | unchanged lines left open around each hunk                                |
-| `diff_algorithm`         | the `vim.diff()` algorithm; see [diffopt]                                 |
-| `diff_linematch`         | how to decide hunk boundaries; see below                                  |
-| `ignore_whitespace`      | default of whether to ignore whitespace diff                              |
-| `shown_changes`          | what uncommitted diff displays by default; `both`, `staged` or `unstaged` |
-| `file_list_style`        | file list style; `tree` or `flat`                                         |
-| `sidebar_width_ratio`    | share of the width the sidebar takes, 30 columns at least                 |
-| `commit_count`           | how many recent commits it initially lists                                |
-| `commits_height_ratio`   | share of the sidebar height the commit list takes                         |
-| `no_highlight_filetypes` | filetypes left unhighlighted; see below                                   |
-| `indent_guides`          | whether to draw indent guides in the diff                                 |
-| `indent_widths`          | indent width of each filetype for the guides; see below                   |
-| `indent_guide_char`      | the character indent guides are drawn with                                |
-| `default_keymaps`        | whether to define default key mappings                                    |
+| option                      | what it sets                                                              |
+| --------------------------- | ------------------------------------------------------------------------- |
+| `diff_context`              | unchanged lines left open around each hunk                                |
+| `diff_algorithm`            | the `vim.diff()` algorithm; see [diffopt]                                 |
+| `diff_linematch`            | how to decide hunk boundaries; see below                                  |
+| `ignore_whitespace`         | default of whether to ignore whitespace diff                              |
+| `shown_changes`             | what uncommitted diff displays by default; `both`, `staged` or `unstaged` |
+| `file_list_style`           | file list style; `tree` or `flat`                                         |
+| `sidebar_width_ratio`       | share of the width the sidebar takes, 30 columns at least                 |
+| `commit_count`              | how many recent commits it initially lists                                |
+| `commits_height_ratio`      | share of the sidebar height the commit list takes                         |
+| `no_highlight_filetypes`    | filetypes left unhighlighted; see below                                   |
+| `indent_guides`             | whether to draw indent guides in the diff                                 |
+| `indent_widths`             | indent width of each filetype for the guides; see below                   |
+| `indent_guide_char`         | the character indent guides are drawn with                                |
+| `no_indent_guide_filetypes` | filetypes drawn without indent guides                                     |
+| `default_keymaps`           | whether to define default key mappings                                    |
 
 [diffopt]: https://neovim.io/doc/user/options/#'diffopt'
 

@@ -394,6 +394,10 @@ vim.api.nvim_set_decoration_provider(ns_indent, {
     if not l or not guide_win then
       return
     end
+    local f = view.files[l.file]
+    if vim.tbl_contains(config.values.no_indent_guide_filetypes, f.ft) then
+      return
+    end
     local width = indent_width(view, l.file, buf)
     for _, col in ipairs(indent.columns(guide_lead(view, row + 1), width, guide_win.tabstop)) do
       if col >= guide_win.leftcol then
