@@ -403,6 +403,8 @@ Gitview also sets the following window options, but they are safe to change:
 ### Highlight groups
 
 Gitview uses the following highlight groups. Defining any of them yourself takes precedence.
+To link one to another group, use `:hi! link` or `nvim_set_hl()`: once Gitview has defined
+the group, a `:hi link` without `!` is ignored.
 
 | where             | groups                                                                                                                                                      |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
