@@ -30,6 +30,7 @@ everything around it is drawn or concealed.
 | `stage`, `index`            | Writing to the index; see [staging](staging.md)        |
 | `review`                    | Which files of a review are checked off                |
 | `autosquash`                | Folding fixup commits in, by a rebase                  |
+| `commit`, `ui/message`      | Committing a message written in the session            |
 | `util`, `perf`              | Helpers, and timing; see [performance](performance.md) |
 
 The dependencies run one way:
@@ -107,6 +108,8 @@ a tab page can hold windows that are no pane, and a pane is told by its buffer.
   The pane therefore goes back to its start when what it shows changes, and stays put otherwise.
 - **What the pane shows is compared by what it names**: a kind and a path or sha. A list index
   will not do, since a refresh can move a file, and one new commit moves every commit below it.
+- **The message window is no pane.** Closing a pane closes the session; closing the message window
+  drops the message alone.
 
 ### Changing the index
 
@@ -134,8 +137,12 @@ account for it:
 - **A refresh during a visual selection is dropped**, as it would take away the lines about to be
   staged. Finishing that command re-reads anyway.
 
-While an autosquash runs, nothing is read from the repository, whatever asks, until it ends: a
-rebase half done is not worth drawing, and drawing it would move the lists under the cursor.
+While an autosquash or a commit runs, the status, the log and the refs are not read and nothing is
+staged, whatever asks, until it ends:
+
+- A rebase half done is not worth drawing, and drawing it would move the lists under the cursor.
+- A read or a stage may take the index lock from git or from a hook that writes the index, failing
+  the commit. For the same reason neither starts while the status is being read.
 
 ### Reviews and ranges
 
@@ -190,6 +197,12 @@ Alternatives a reader might reach for, and why they are not used:
   so a parser would add a representation nothing else needs.
 - **`linematch` on by default.** It disagrees with `git diff`, and word-level pairing does not need it.
 - **`git apply --cached`.** See [staging](staging.md#why-not-a-patch).
+- **Committing on writing the message buffer.** `:wa` from another window writes it too, and
+  `BufWriteCmd` cannot tell that from `:w` in the message window. `:wq` would also force git to run
+  synchronously, blocking Neovim through the hooks.
+- **The editor flow of `git commit`, through `GIT_EDITOR`.** It needs a relay that waits for Neovim
+  and a git process left waiting, and git commits the index as it was before the editor opened, so
+  what is staged while writing would be left out.
 - **`FocusGained` as a refresh trigger, and a watcher on the working tree.** See the comments on the
   session's watchers.
 
