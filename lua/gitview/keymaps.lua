@@ -29,6 +29,14 @@ local SHARED = {
   { 'R', actions.refresh, 'refresh' },
   { 'gw', actions.toggle_ignore_whitespace, 'toggle ignoring whitespace' },
   { 'gs', actions.cycle_shown_changes, 'show staged and unstaged changes, or one alone' },
+  { 'cc', actions.start_commit, 'write a commit message' },
+  { 'ca', actions.start_amend, 'write a message amending HEAD' },
+}
+
+--- The keys of the window a commit message is written in.
+--- @type gitview.DefaultKey[]
+local MESSAGE = {
+  { 'gC', actions.commit, 'commit the message' },
 }
 
 --- The modes of the keys whose actions take a visual selection. They are
@@ -172,6 +180,14 @@ function M.set(s)
   for pane, buf in pairs({ files = s.files_buf, commits = s.commits_buf, diff = s.diff_buf }) do
     map_all(buf, SHARED)
     map_all(buf, PANES[pane])
+  end
+end
+
+--- Map the default keys in a commit message's buffer, unless they are turned off.
+--- @param buf integer
+function M.set_message(buf)
+  if config.values.default_keymaps then
+    map_all(buf, MESSAGE)
   end
 end
 
