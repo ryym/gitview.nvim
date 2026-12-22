@@ -43,3 +43,23 @@ While the tab page stays current, these wait for `R`:
 - A file written without going through git.
 - A command that moves HEAD without writing the index, such as `git reset --soft`.
 - A ref moved in a repository whose refs are a reftable, with no file to watch (recorded 2026-10-18).
+
+## The diff pane reads while a commit runs
+
+_Recorded 2026-12-22_
+
+- The status, the log and the refs are not read during a commit, but the diff pane still reads with
+  `git diff`.
+- `git diff` refreshes the index under `index.lock` when stat info is stale, and
+  `GIT_OPTIONAL_LOCKS=0` does not stop it.
+- Rarely, the commit or a hook writing the index then fails on the lock. The message stays, to commit
+  again.
+
+## `commit.cleanup=scissors` is not applied
+
+_Recorded 2026-12-22_
+
+- git cuts at the scissors line only for a message it had edited, not one given by `-F`.
+- A conflicted merge's `MERGE_MSG` then commits its scissors line and `# Conflicts:` list, unless
+  deleted by hand.
+- Fixing it means copying git's scissors line, which depends on `core.commentChar`.
