@@ -8,6 +8,7 @@
 | [dev/staging.md](dev/staging.md)           | How the index is written, and where that has holes |
 | [dev/performance.md](dev/performance.md)   | Where the time goes, and how to measure it         |
 | [dev/neovim-notes.md](dev/neovim-notes.md) | Measured Neovim and git behaviours to rely on      |
+| [dev/known-gaps.md](dev/known-gaps.md)     | What is missing or deliberately left imperfect     |
 | [dev/testing.md](dev/testing.md)           | How the suite runs and how to add to it            |
 
 ## Documentation policy
