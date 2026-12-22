@@ -1,7 +1,7 @@
 # Architecture
 
-A map for reading the code, for anyone changing the plugin: its parts, the rules
-they share, and what is known to be missing.
+A map for reading the code, for anyone changing the plugin: its parts and the rules
+they share. What is known to be missing is in [known gaps](known-gaps.md).
 
 ## Premises
 
@@ -30,6 +30,7 @@ everything around it is drawn or concealed.
 | `stage`, `index`            | Writing to the index; see [staging](staging.md)        |
 | `review`                    | Which files of a review are checked off                |
 | `autosquash`                | Folding fixup commits in, by a rebase                  |
+| `commit`, `ui/message`      | Committing a message written in the session            |
 | `util`, `perf`              | Helpers, and timing; see [performance](performance.md) |
 
 The dependencies run one way:
@@ -107,6 +108,8 @@ a tab page can hold windows that are no pane, and a pane is told by its buffer.
   The pane therefore goes back to its start when what it shows changes, and stays put otherwise.
 - **What the pane shows is compared by what it names**: a kind and a path or sha. A list index
   will not do, since a refresh can move a file, and one new commit moves every commit below it.
+- **The message window is no pane.** Closing a pane closes the session; closing the message window
+  drops the message alone.
 
 ### Changing the index
 
@@ -134,8 +137,12 @@ account for it:
 - **A refresh during a visual selection is dropped**, as it would take away the lines about to be
   staged. Finishing that command re-reads anyway.
 
-While an autosquash runs, nothing is read from the repository, whatever asks, until it ends: a
-rebase half done is not worth drawing, and drawing it would move the lists under the cursor.
+While an autosquash or a commit runs, the status, the log and the refs are not read and nothing is
+staged, whatever asks, until it ends:
+
+- A rebase half done is not worth drawing, and drawing it would move the lists under the cursor.
+- A read or a stage may take the index lock from git or from a hook that writes the index, failing
+  the commit. For the same reason neither starts while the status is being read.
 
 ### Reviews and ranges
 
@@ -190,57 +197,11 @@ Alternatives a reader might reach for, and why they are not used:
   so a parser would add a representation nothing else needs.
 - **`linematch` on by default.** It disagrees with `git diff`, and word-level pairing does not need it.
 - **`git apply --cached`.** See [staging](staging.md#why-not-a-patch).
+- **Committing on writing the message buffer.** `:wa` from another window writes it too, and
+  `BufWriteCmd` cannot tell that from `:w` in the message window. `:wq` would also force git to run
+  synchronously, blocking Neovim through the hooks.
+- **The editor flow of `git commit`, through `GIT_EDITOR`.** It needs a relay that waits for Neovim
+  and a git process left waiting, and git commits the index as it was before the editor opened, so
+  what is staged while writing would be left out.
 - **`FocusGained` as a refresh trigger, and a watcher on the working tree.** See the comments on the
   session's watchers.
-
-## Known gaps
-
-### A conflict is shown, not merged
-
-The conflict view shows the working tree and leaves resolving it to editing the file. Everything else a
-conflict could use is in the index already, as merge stages 1, 2 and 3, and none of it is read yet.
-
-#### Syntax from each stage
-
-The syntax collected from the working tree breaks around a conflict, since the file with its markers is
-not valid code. Each stage is valid: `:2:path` is ours, `:3:path` theirs and `:1:path` the base. Their
-syntax would color each row correctly:
-
-- Diff the working tree with each stage, and map its rows through the hunks.
-- An ours row takes the matching row of `:2`, a theirs row that of `:3`, and a base row that of `:1`.
-- A row outside every conflict takes `:2` or `:3`, whichever has it: a line merged in cleanly from theirs
-  is only in `:3`.
-- A row in no stage, such as one edited since the merge, keeps the working tree's syntax. A marker gets
-  none.
-
-It costs, per conflicted file, two or three more blobs read, two diffs and two or three more scratch
-buffers parsed.
-
-#### Keys that resolve
-
-There is no taking ours, theirs or both from the view. A mixed view is the wrong shape for such keys, for
-two independent reasons.
-
-- **There is no staged layer to show.** A path has either stage 0 or stages 1–3, never both: `git add` on
-  an unmerged path is what collapses the stages into stage 0, so resolving and staging are the same act.
-- **The three versions fork rather than chain.** `HEAD -> index -> work` is a chain, and which versions
-  hold a line maps onto staged and unstaged. `ours <- base -> theirs` has one common ancestor, and the same
-  fact maps onto ours, theirs and both. git draws its own distinction here: `git diff` on an unmerged path
-  emits a combined diff rather than an ordinary one.
-
-Aligning two versions through a hunk list carries over as it is. Merging the two diffs does not: the mixed
-view pivots on the new side of one diff and the old side of the other, while a merge pivots on base, the old
-side of both.
-
-#### The exact status pair
-
-git tells seven pairs apart — `UU`, `AA`, `DU`, `UD`, `AU`, `UA`, `DD` — by which stages the index holds:
-`AA` has no base, `DU` no ours, `UD` no theirs. Only the fact that a path is unmerged is recorded, so every
-conflict is listed as `UU`. Reading `git ls-files -u` gives the pair, and the stages that syntax from each
-stage needs, so both are one piece of work.
-
-### What the working tree does not report
-
-Two kinds of change are left to `R` while the tab page stays current: a file written by something that never
-went through git, and a command that moves HEAD without writing the index. A repository whose refs are a
-reftable has no file to watch, so moves of its refs are also left to `R`.

@@ -37,6 +37,7 @@ Run `:Gitview` to open a Gitview tab page. Exit by `q` on any window in it.
 | the files window   | top left    | `gitview-files`   | list uncommited files (or review target files in review mode).    |
 | the commits window | bottom left | `gitview-commits` | list commits (or files of commit(s) when you look into details).  |
 | the diff           | right       | `gitview-diff`    | show the diff of file(s) or commit(s) the cursor is currently on. |
+| the message window | above diff  | `gitcommit`       | write a commit message in; opened by `cc` or `ca`.                |
 
 Each window displays useful information on `winbar`. If you customize `winbar`, exclude the Gitview
 file types so that Gitview can display its own `winbar`.
@@ -111,6 +112,14 @@ whether the line exists in each version (HEAD, index, work tree).
 | deleted, staged              | 🔴 red   | 🔴 red      | yes      |           |               |
 | added, staged, deleted again | 🔴 red   | 🟢 green    |          | yes       |               |
 
+## Committing
+
+Open a commit message window by `cc`, or `ca` to amend. Commit by `gC`.
+
+- An interactive hook that reads from the terminal is not supported.
+- To abort committing, hit `gC` again.
+- The `commit.template` and `commit.verbose` configs in Git are ignored.
+
 ## Review mode
 
 When you review the diff carefully, enter review mode from the commits window by `gr` after selecting a range.
@@ -179,6 +188,9 @@ This table describes available actions in GitView with default key mappings.
 | `<Esc>` | `clear_range`              | Cancel the commit range selection            |       |    ✓    |      |
 | `gr`    | `start_review`             | Start review mode                            |       |    ✓    |      |
 | `A`     | `autosquash`               | Fold `fixup!` commits up to HEAD             |       |    ✓    |      |
+| `cc`    | `start_commit`             | Write a commit message                       |   ✓   |    ✓    |  ✓   |
+| `ca`    | `start_amend`              | Write a message amending HEAD                |   ✓   |    ✓    |  ✓   |
+| `gC`    | `commit`                   | Commit the message (the message window only) |       |         |      |
 | `s`     | `stage`                    | Stage the file(s) or line(s)                 |   ✓   |         |  ✓   |
 | `u`     | `unstage`                  | Unstage the file(s) or line(s)               |   ✓   |         |  ✓   |
 | `S`     | `stage_hunk`               | Stage the hunk                               |       |         |  ✓   |

@@ -5,6 +5,7 @@
 --- redrawn when the repository changes underneath it — which it does by itself
 --- on entering its tab page — and to follow the cursor from one file to the next.
 local autosquash = require('gitview.autosquash')
+local commit = require('gitview.commit')
 local config = require('gitview.config')
 local dlib = require('gitview.diff.lines')
 local git = require('gitview.git')
@@ -12,6 +13,7 @@ local index = require('gitview.index')
 local keymap = require('gitview.diff.keymap')
 local keymaps = require('gitview.keymaps')
 local list = require('gitview.ui.list')
+local message = require('gitview.ui.message')
 local perf = require('gitview.perf')
 local place = require('gitview.diff.place')
 local render = require('gitview.diff.render')
@@ -129,6 +131,24 @@ local M = {}
 --- @field autosquash {from:gitview.SelectionId}? the autosquash under way, and
 ---        the commit it started from. Nothing is read from the repository
 ---        meanwhile; see `M.autosquash`
+--- @field message gitview.Message? the message window, while it is open
+--- @field committing gitview.Committing? the commit under way. Nothing is read
+---        from the repository meanwhile
+--- @field suffix string what tells the session's buffer names from another
+---        session's; see `name_buffers`
+
+--- The window a commit message is written in.
+--- @class gitview.Message
+--- @field buf integer
+--- @field amending {full_sha:string, sha:string}? the commit an amend rewrites;
+---        nil for a new commit
+--- @field back integer the window the message window was opened from
+
+--- @class gitview.Committing
+--- @field text string the message
+--- @field amend boolean
+--- @field proc vim.SystemObj
+--- @field aborting boolean? whether git has been asked to stop
 
 --- A range under review: its files in the files pane, one by one, and its
 --- commits in the commits pane.
@@ -158,6 +178,14 @@ M.sessions = {}
 --- @return gitview.Session?
 function M.current()
   return M.sessions[vim.api.nvim_get_current_tabpage()]
+end
+
+--- Whether an autosquash or a commit is under way, which nothing is to read
+--- the repository or write the index during.
+--- @param s gitview.Session
+--- @return boolean
+local function busy(s)
+  return s.autosquash ~= nil or s.committing ~= nil
 end
 
 --- What the diff pane compares, by layer. Unlike the diff commands there is no
@@ -719,11 +747,11 @@ end
 
 --- Read what the branch tracks and where it branched off again, and follow
 --- them with the watchers.
---- Does nothing while an autosquash runs; the read when it ends covers what is
---- skipped.
+--- Does nothing while an autosquash or a commit runs; the read when it ends
+--- covers what is skipped.
 --- @param s gitview.Session
 local function reread_refs(s)
-  if s.autosquash then
+  if busy(s) then
     return
   end
   s.upstream, s.unpushed = read_upstream(s)
@@ -1981,13 +2009,13 @@ end
 --- commit that row now holds would silently be selected in its place. The old
 --- list is kept until the cursor leaves it, and the pane says so in its winbar.
 ---
---- Does nothing while an autosquash runs; the read when it ends covers what is
---- skipped.
+--- Does nothing while an autosquash or a commit runs; the read when it ends
+--- covers what is skipped.
 ---
 --- @param s gitview.Session
 --- @param id gitview.SelectionId? what is selected, named before the re-read
 local function read_log(s, id)
-  if s.autosquash then
+  if busy(s) then
     return
   end
   -- Re-read rather than kept from `open`: the first commit can be made while
@@ -2017,12 +2045,12 @@ end
 --- List again what a range ending at the working tree changed, since the working
 --- tree may have moved on. A range between commits cannot have, and is left as
 --- it is; so is the list when it cannot be read, being the best there is.
---- Does nothing while an autosquash runs; the read when it ends covers what is
---- skipped.
+--- Does nothing while an autosquash or a commit runs; the read when it ends
+--- covers what is skipped.
 --- @param s gitview.Session
 --- @param scope gitview.ListScope
 local function reread_scope(s, scope)
-  if scope.range.new or s.autosquash then
+  if scope.range.new or busy(s) then
     return
   end
   local changes = git.changed_between(scope.range, s.root, untracked_paths(s))
@@ -2074,8 +2102,8 @@ end
 --- single cheap process, and reading it along with the status keeps the two
 --- panes describing the same moment.
 ---
---- Does nothing while an autosquash runs; the read when it ends covers what is
---- skipped.
+--- Does nothing while an autosquash or a commit runs; the read when it ends
+--- covers what is skipped.
 ---
 --- @param s gitview.Session
 --- @param report boolean whether to tell the user when git fails
@@ -2085,7 +2113,7 @@ end
 ---        commit an autosquash rewrote, which would otherwise hold the old list
 ---        open
 local function read_status(s, report, keep_unchanged, follow)
-  if s.autosquash then
+  if busy(s) then
     return
   end
   s.reads = s.reads + 1
@@ -2171,11 +2199,12 @@ local REFRESH_THROTTLE_MS = 300
 ---        pane alone when what it shows cannot have changed.
 function M.refresh(s, opts)
   local auto = opts and opts.auto or false
-  -- Skip while an autosquash runs, saying so only when asked: it reads
-  -- everything again when it ends.
-  if s.autosquash then
+  -- Skip while an autosquash or a commit runs, saying so only when asked: it
+  -- reads everything again when it ends.
+  if busy(s) then
     if not auto then
-      util.info('an autosquash is running; the repository is read again once it ends')
+      local what = s.autosquash and 'an autosquash' or 'a commit'
+      util.info(what .. ' is running; the repository is read again once it ends')
     end
     return
   end
@@ -2443,33 +2472,52 @@ local function clear_list(s)
   s.commits, s.commits_stale, s.mark, s.scope = {}, nil, nil, nil
 end
 
---- Refuse while an autosquash runs, saying why.
+--- Refuse while an autosquash or a commit runs, saying why.
 --- @param s gitview.Session
 --- @return boolean refused
-local function refuses_autosquashing(s)
-  if not s.autosquash then
-    return false
+local function refuses_busy(s)
+  if s.autosquash then
+    util.info('an autosquash is running; try again once it ends')
+    return true
   end
-  util.info('an autosquash is running; try again once it ends')
-  return true
+  if busy(s) then
+    util.info('a commit is running; try again once it ends')
+    return true
+  end
+  return false
+end
+
+--- Ask a yes-or-no question, No by default so that `<CR>` and `<Esc>` keep
+--- things as they are.
+--- @param question string
+--- @return boolean
+local function ask(question)
+  -- `vim.fn.confirm` rather than `vim.ui.select`, which a plugin may replace
+  -- with something that looks different everywhere.
+  return vim.fn.confirm(question, '&Yes\n&No', 2) == 1
+end
+
+--- How many checks ending the review would throw away, when it is part way
+--- through.
+--- @param s gitview.Session
+--- @return integer?
+local function checks_at_stake(s)
+  local r = s.review
+  if not r or next(r.checks) == nil or review.is_done(r.checks, review_paths(r)) then
+    return nil
+  end
+  return vim.tbl_count(r.checks)
 end
 
 --- Whether to go on with what throws the review's checks away, asking first
 --- when the review is part way through. A finished one is not asked about: that
 --- is how a review ordinarily ends, and asking there every time would make
---- answering yes a habit by the time it matters. No is the default, so `<CR>`
---- and `<Esc>` keep the checks.
+--- answering yes a habit by the time it matters.
 --- @param s gitview.Session
 --- @return boolean
 local function may_discard(s)
-  local r = s.review
-  if not r or next(r.checks) == nil or review.is_done(r.checks, review_paths(r)) then
-    return true
-  end
-  local question = ('Discard %s?'):format(util.counted(vim.tbl_count(r.checks), 'check'))
-  -- Ask with `vim.fn.confirm` rather than `vim.ui.select`, which a plugin may
-  -- replace with something that looks different everywhere.
-  return vim.fn.confirm(question, '&Yes\n&No', 2) == 1
+  local checks = checks_at_stake(s)
+  return not checks or ask(('Discard %s?'):format(util.counted(checks, 'check')))
 end
 
 --- Review a range: its files take the place of the uncommitted ones in the files
@@ -2484,9 +2532,8 @@ end
 --- @param leave_scope boolean? whether to stop looking into the range the
 ---        commits pane shows, which is the one reviewed
 local function begin_review(s, range, label, first, leave_scope)
-  -- Refuse while an autosquash runs: the review's commits are read from the
-  -- log, which is not read meanwhile.
-  if refuses_autosquashing(s) then
+  -- The review's commits are read from the log, which is not read meanwhile.
+  if refuses_busy(s) then
     return
   end
   if not may_discard(s) then
@@ -2685,7 +2732,7 @@ end
 --- @param s gitview.Session
 --- @return boolean handled false when the cursor is on no commit
 function M.autosquash(s)
-  if refuses_autosquashing(s) then
+  if refuses_busy(s) then
     return true
   end
   -- Refuse while the status is being read: `git status` may hold the index
@@ -2886,10 +2933,171 @@ function M.show_last_focused(s)
 end
 
 --- @param s gitview.Session
+--- @return string
+local function message_title(s)
+  if s.committing then
+    return 'Committing…'
+  end
+  local amending = assert(s.message).amending
+  return amending and ('Amend ' .. amending.sha) or 'Commit'
+end
+
+--- Open the message window for a commit, or for an amend of HEAD, or go to the
+--- one already open, whichever it is for.
+--- @param s gitview.Session
+--- @param amend boolean
+function M.start_commit(s, amend)
+  if refuses_busy(s) then
+    return
+  end
+  if s.message then
+    vim.api.nvim_set_current_win(message.windows(s.message.buf)[1])
+    return
+  end
+  local refusal = commit.refusal(amend, s.root)
+  if refusal then
+    util.info(refusal)
+    return
+  end
+  local buf = message.create_buffer(
+    'gitview://Gitview:message' .. s.suffix,
+    commit.initial_message(amend, s.root)
+  )
+  local m = { --- @type gitview.Message
+    buf = buf,
+    amending = amend and assert(git.head(s.root)) or nil,
+    back = vim.api.nvim_get_current_win(),
+  }
+  s.message = m
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = buf,
+    callback = function()
+      if s.message == m then
+        s.message = nil
+      end
+    end,
+  })
+  keymaps.set_message(buf)
+  message.open_window(buf, s.diff_win)
+  message.set_title(buf, message_title(s))
+end
+
+--- Close the message window once its message is committed, going back to where
+--- it was opened from if the cursor is in it.
+--- @param s gitview.Session
+--- @param m gitview.Message
+local function close_message(s, m)
+  if vim.api.nvim_get_current_buf() == m.buf then
+    vim.api.nvim_set_current_win(vim.api.nvim_win_is_valid(m.back) and m.back or s.diff_win)
+  end
+  vim.api.nvim_buf_delete(m.buf, { force = true })
+end
+
+--- Tell what came of committing, close the message window or let it be edited
+--- again, and read the repository again.
+--- @param s gitview.Session
+--- @param c gitview.Committing
+--- @param res gitview.GitResult
+local function finish_commit(s, c, res)
+  s.committing = nil
+  local m = s.message
+  if res.ok then
+    util.info('committed ' .. (commit.describe_head(s.root) or ''))
+    if m then
+      close_message(s, m)
+    end
+  else
+    if c.aborting then
+      util.info('the commit was aborted')
+    else
+      local out = res.stderr ~= '' and res.stderr or vim.trim(res.stdout)
+      util.git_error({ what = c.amend and 'git commit --amend' or 'git commit', stderr = out })
+    end
+    if m then
+      message.lock(m.buf, message_title(s), false)
+    else
+      message.keep('not committed', c.text)
+    end
+  end
+  if M.sessions[s.tab] == s then
+    read_status(s, true)
+  end
+end
+
+--- Commit the message written, or ask whether to abort when committing is
+--- under way.
+--- @param s gitview.Session
+--- @return boolean handled false when there is no message
+function M.commit(s)
+  local c = s.committing
+  if c then
+    -- Abort only the commit asked about: it may have ended while asking.
+    if ask('Abort the commit?') and s.committing == c then
+      -- Stay committing until git exits, so that nothing takes the index lock
+      -- while its hooks wind down.
+      c.aborting = true
+      git.terminate(c.proc)
+    end
+    return true
+  end
+  local m = s.message
+  if not m then
+    return false
+  end
+  if refuses_busy(s) then
+    return true
+  end
+  -- Refuse while the status is being read: the read may hold the index lock,
+  -- which would fail the commit.
+  if s.reading then
+    util.info('the status is being read; try again in a moment')
+    return true
+  end
+  if m.amending then
+    local head = git.head(s.root)
+    if not head or head.full_sha ~= m.amending.full_sha then
+      util.info('HEAD has moved since the amend started; close the message window and start again')
+      return true
+    end
+  end
+  local text = message.text(m.buf)
+  local amend = m.amending ~= nil
+  c = { text = text, amend = amend } --- @type gitview.Committing
+  s.committing = c
+  message.lock(m.buf, message_title(s), true)
+  c.proc = commit.start(text, amend, s.root, function(res)
+    finish_commit(s, c, res)
+  end)
+  return true
+end
+
+--- @param s gitview.Session
+--- @return boolean whether the message window holds a message not yet committed
+local function has_draft(s)
+  return s.message ~= nil and not s.committing and vim.bo[s.message.buf].modified
+end
+
+--- Close the message window, if there is one. A commit under way goes on.
+--- @param s gitview.Session
+--- @param keep boolean whether to leave a message not yet committed in `:messages`
+local function drop_message(s, keep)
+  local m = s.message
+  if not m then
+    return
+  end
+  if keep and has_draft(s) then
+    message.keep('the message window was closed', message.text(m.buf))
+  end
+  vim.api.nvim_buf_delete(m.buf, { force = true })
+end
+
+--- Close the session. A message not yet committed is left in `:messages`.
+--- @param s gitview.Session
 function M.close(s)
   if not vim.api.nvim_tabpage_is_valid(s.tab) then
     return
   end
+  drop_message(s, true)
   -- `tabclose` refuses when it is the only tab page; there is nothing to go
   -- back to then, so the windows are closed instead. The last one goes through
   -- `:quit`, which is what decides whether Neovim itself should exit.
@@ -3016,11 +3224,11 @@ local function refuses_review(target)
 end
 
 --- Refuse to stage from panes the session has made out of date, or while an
---- autosquash is writing the index, saying why.
+--- autosquash or a commit is writing the index, saying why.
 --- @param s gitview.Session
 --- @return boolean refused
 local function wait_for_read(s)
-  if refuses_autosquashing(s) then
+  if refuses_busy(s) then
     return true
   end
   if not s.outdated then
@@ -3475,15 +3683,27 @@ function M.check_shown(s, first, last)
   end
 end
 
---- Close the session, asking first if that throws a review away part way
---- through; see `may_discard`. Only `q` asks: closing the tab page some other
---- way cannot be stopped, since the session is let go of once it is gone, and
---- `q` is the one pressed by accident.
+--- Close the session, asking first if that throws away a message not yet
+--- committed, or a review part way through; see `may_discard`. Only `q` asks:
+--- closing the tab page some other way cannot be stopped, since the session is
+--- let go of once it is gone, and `q` is the one pressed by accident.
 --- @param s gitview.Session
 function M.close_asked(s)
-  if may_discard(s) then
-    M.close(s)
+  local draft, checks = has_draft(s), checks_at_stake(s)
+  if draft or checks then
+    local what = {}
+    if draft then
+      what[#what + 1] = 'the commit message'
+    end
+    if checks then
+      what[#what + 1] = util.counted(checks, 'check')
+    end
+    if not ask(('Discard %s?'):format(table.concat(what, ' and '))) then
+      return
+    end
+    drop_message(s, false)
   end
+  M.close(s)
 end
 
 --- Go on to the next file still to be read in `dir`, from the file the diff's
@@ -3716,6 +3936,7 @@ end
 --- @param s gitview.Session
 local function teardown(s)
   M.sessions[s.tab] = nil
+  drop_message(s, true)
   unwatch_index(s)
   unwatch_refs(s)
   unwatch_config(s)
@@ -3759,6 +3980,7 @@ local function name_buffers(s)
   for i, buf in ipairs({ s.files_buf, s.commits_buf, s.diff_buf }) do
     vim.api.nvim_buf_set_name(buf, names[i] .. suffix)
   end
+  s.suffix = suffix
 end
 
 --- The fewest columns the sidebar takes, however narrow the screen.

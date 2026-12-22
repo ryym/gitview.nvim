@@ -133,6 +133,20 @@ groups by hand behaves differently from a real colorscheme change.
 Note also that `default = true` will not overwrite a group that already exists,
 even an empty one.
 
+## Buffers and windows
+
+### Only some kinds of buffer stop `:q` when modified
+
+- `nofile` and `nowrite` buffers do not count as modified, and `:q` drops them silently.
+- `acwrite` ones stop `:q`, `:tabclose` and `:qa` with E37, as a file does.
+- With `'bufhidden'` empty, `'hidden'` (on by default) lets `:q` hide even a modified buffer.
+  `bufhidden=wipe` keeps E37.
+
+### `:wall` writes a buffer from a window showing it
+
+When a window shows the buffer, `:wall` enters that window to write it. `BufWriteCmd` then sees the
+same current window and buffer as for `:w` in that window, so it cannot tell where the write came from.
+
 ## Diffing
 
 ### A zero-count side points at the _preceding_ line

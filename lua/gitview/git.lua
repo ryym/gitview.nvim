@@ -69,6 +69,38 @@ function M.run(cmd, cwd, opts)
   }
 end
 
+--- Start a command that can be stopped with `M.terminate`, and hand its result
+--- to `done` once it exits.
+---
+--- It runs in a session of its own (setsid), with no controlling terminal, so
+--- that what it runs cannot read from Neovim's terminal, and its whole process
+--- group can be signalled.
+--- @param cmd string[]
+--- @param cwd string
+--- @param opts? table extra `vim.system` options
+--- @param done fun(res: gitview.GitResult)
+--- @return vim.SystemObj
+function M.start(cmd, cwd, opts, done)
+  local sys = vim.tbl_extend('force', { text = true, cwd = cwd, detach = true }, opts or {})
+  return vim.system(cmd, sys, function(out)
+    vim.schedule(function()
+      done({
+        ok = out.code == 0 and out.signal == 0,
+        code = out.code,
+        stdout = out.stdout or '',
+        stderr = vim.trim(out.stderr or ''),
+      })
+    end)
+  end)
+end
+
+--- Ask a command started by `M.start` to stop, with its children. `SIGKILL` is
+--- never sent: git could not remove its lock files.
+--- @param proc vim.SystemObj
+function M.terminate(proc)
+  pcall(vim.uv.kill, -proc.pid, 'sigterm')
+end
+
 --- Run `fn` without blocking on the git commands it runs, and hand what it
 --- returns to `done`.
 ---

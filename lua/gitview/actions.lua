@@ -523,6 +523,39 @@ function M.set_shown_changes(opts)
   return s ~= nil and require('gitview.ui.session').set_layer(s, shown)
 end
 
+--- Open a window above the diff to write a commit message in, or go to the one
+--- already open. The message is committed by `commit`.
+--- @return boolean
+function M.start_commit()
+  local s = whole()
+  if not s then
+    return false
+  end
+  require('gitview.ui.session').start_commit(s, false)
+  return true
+end
+
+--- As `start_commit`, for a message amending HEAD, which starts as HEAD's own.
+--- Whatever is staged goes into the amended commit as well.
+--- @return boolean
+function M.start_amend()
+  local s = whole()
+  if not s then
+    return false
+  end
+  require('gitview.ui.session').start_commit(s, true)
+  return true
+end
+
+--- Commit the message written in the message window, in the background, and
+--- close the window once committed. While committing is under way, asks
+--- whether to abort it instead.
+--- @return boolean false when no message is being written
+function M.commit()
+  local s = whole()
+  return s ~= nil and require('gitview.ui.session').commit(s)
+end
+
 --- Re-read the repository. The panes are redrawn once it has been read.
 --- @return boolean
 function M.refresh()
