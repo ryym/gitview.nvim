@@ -170,9 +170,9 @@ This table describes available actions in GitView with default key mappings.
 | key     | action                     | description                                  | files | commits | diff |
 | ------- | -------------------------- | -------------------------------------------- | :---: | :-----: | :--: |
 | `<CR>`  | `focus_diff`               | Focus the diff of the file(s) or commit(s)   |   ✓   |    ✓    |      |
-| `cd`    | `focus_diff`               | Focus the diff pane                          |   ✓   |    ✓    |      |
-| `cf`    | `focus_files`              | Focus the files pane                         |       |    ✓    |  ✓   |
-| `cc`    | `focus_commits`            | Focus the commits pane                       |   ✓   |         |  ✓   |
+| `pd`    | `focus_diff`               | Focus the diff pane                          |   ✓   |    ✓    |      |
+| `pf`    | `focus_files`              | Focus the files pane                         |       |    ✓    |  ✓   |
+| `pc`    | `focus_commits`            | Focus the commits pane                       |   ✓   |         |  ✓   |
 | `<CR>`  | `look_into`                | Look into the commit                         |       |    ✓    |      |
 | `<BS>`  | `back_out`                 | Back out of the commit looked into           |       |    ✓    |      |
 | `m`     | `start_range`              | Start the commit range selection             |       |    ✓    |      |
