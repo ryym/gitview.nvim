@@ -4,7 +4,9 @@ For anyone adding to the test suite: how it runs, what is worth testing, and the
 traps of reproducing something in a throwaway Neovim.
 
 ```sh
-make test
+make test                              # everything, in parallel
+make test FILES=tests/list_spec.lua    # only some spec files
+make test JOBS=1                       # one process, results as they come
 ```
 
 Performance is not tested here: `make bench` measures it, and nothing fails on
@@ -19,6 +21,11 @@ plain Lua files.
 
 `eq(expected, actual, message)` compares with `vim.deep_equal` and prints both
 sides on failure. Use `assert()` for anything else.
+
+Single tests, not files, are spread over several Neovim processes, as a couple of
+files take most of the time. So a test must not rely on an earlier one having
+run. To look into a failure, `JOBS=1` runs everything in order in one process and
+shows Neovim's messages too.
 
 A failing run exits non-zero, so `make test` fails the way a build should.
 

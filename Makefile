@@ -1,7 +1,7 @@
 .PHONY: test bench
 
 test:
-	nvim --headless --clean --cmd 'set rtp+=.' -l tests/run.lua
+	nvim --headless --clean -l tests/run.lua $(FILES)
 
 bench:
 	nvim --headless --clean -l bench/run.lua $(SCENARIOS)
