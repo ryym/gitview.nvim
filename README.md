@@ -195,6 +195,8 @@ This table describes available actions in GitView with default key mappings.
 | `u`     | `unstage`                  | Unstage the file(s) or line(s)               |   ✓   |         |  ✓   |
 | `S`     | `stage_hunk`               | Stage the hunk                               |       |         |  ✓   |
 | `U`     | `unstage_hunk`             | Unstage the hunk                             |       |         |  ✓   |
+| `dd`    | `discard`                  | Discard unstaged changes (no undo)           |   ✓   |         |  ✓   |
+| `dh`    | `discard_hunk`             | Discard unstaged changes of the hunk         |       |         |  ✓   |
 | `gs`    | `cycle_shown_changes`      | Cycle shown changes (both, staged, unstaged) |   ✓   |    ✓    |  ✓   |
 | `gw`    | `toggle_ignore_whitespace` | Toggle whether to ignore whitespace diff     |   ✓   |    ✓    |  ✓   |
 | `]f`    | `next_file`                | Go to the next file                          |   ✓   |    ✓    |  ✓   |

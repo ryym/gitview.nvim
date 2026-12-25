@@ -145,7 +145,17 @@ end
 --- @param e gitview.StatusEntry
 --- @return boolean
 function M.is_deleted(e)
-  return e.worktree_status == 'D'
+  -- Count a moved file too: it is listed under its old path when the new one was
+  -- added with `git add -N`.
+  return e.worktree_status == 'D' or e.worktree_status == 'R'
+end
+
+--- Whether the file is in the working tree and the index has no contents of it.
+--- @param e gitview.StatusEntry
+--- @return boolean
+function M.is_new(e)
+  -- Count a file added with `git add -N` too, which the index has as empty.
+  return M.is_untracked(e) or e.worktree_status == 'A'
 end
 
 --- Whether the index holds a version of the file that can be read.

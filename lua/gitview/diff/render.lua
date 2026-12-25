@@ -451,14 +451,8 @@ local HEADER_FOLD_ROW = 2
 ---
 --- The header is the same fold in every commit, so whether it is open goes from
 --- one commit to the next. A run is only the same run within the same
---- comparison: staging leaves the working tree alone, and a commit never
---- changes, so a run keeps its name for as long as the same thing is being
---- redrawn. Another commit, or a range with another end, names its runs anew
+--- comparison. Another commit, or a range with another end, names its runs anew
 --- even where a file starts its runs at the same lines.
----
---- The staged layer alone is the exception, numbered by HEAD: its unchanged
---- rows are the ones HEAD and the index share, some of which the working tree
---- does not have, and HEAD is what staging leaves alone there.
 --- @param view gitview.View
 --- @param row integer 1-based first row of the fold
 --- @return string
@@ -467,7 +461,10 @@ local function fold_key(view, row)
     return 'header'
   end
   local l = view.lines[row]
-  local lnum = view.layer == 'staged' and l.old_lnum or l.new_lnum
+  -- Number runs by HEAD, which neither staging nor discarding changes. The
+  -- unstaged layer alone cannot be: its unchanged rows include staged lines,
+  -- which HEAD does not have.
+  local lnum = view.layer ~= 'unstaged' and l.old_lnum or l.new_lnum
   return ('%s:%s:%d'):format(view.rev, view.files[l.file].path, lnum)
 end
 
