@@ -28,6 +28,7 @@ everything around it is drawn or concealed.
 | `diff/`                     | Turning versions of files into a drawn view            |
 | `git`, `status`             | Every subprocess, and what is uncommitted              |
 | `stage`, `index`            | Writing to the index; see [staging](staging.md)        |
+| `discard`                   | Throwing away unstaged changes of the working tree     |
 | `review`                    | Which files of a review are checked off                |
 | `autosquash`                | Folding fixup commits in, by a rebase                  |
 | `commit`, `ui/message`      | Committing a message written in the session            |
@@ -183,6 +184,7 @@ Each of these is guarded by a test. Breaking one is a regression even if everyth
 - The diff pane restarts at the top unless it is redrawing the same thing.
 - Staging every unstaged row leaves nothing unstaged.
 - Rows are never written to the index while whitespace is ignored.
+- Rows are discarded only from a file still as it was drawn.
 - Unchanged lines are folded, never dropped, and an opened fold stays open while the same file is
   redrawn.
 - A module a window option can reach through `require` holds no large table; see
