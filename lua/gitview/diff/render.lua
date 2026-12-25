@@ -431,13 +431,31 @@ local function file_stats(view)
   return stats
 end
 
+--- @class gitview.Coloring
+--- @field max_col number from `highlight_max_col`
+--- @field seen table<integer, true> 1-based rows already colored or waiting to be
+--- @field waiting integer[]
+
+--- @type table<integer, gitview.Coloring>
+local colorings = {}
+
+--- Drop the view `buf` shows, if any, and free what it holds.
+--- @param buf integer
+local function release(buf)
+  local view = views[buf]
+  views[buf], colorings[buf] = nil, nil
+  if view then
+    vlib.dispose(view)
+  end
+end
+
 --- A buffer to draw diffs in. It is made once and drawn into repeatedly: a view
 --- that showed one file can be replaced by one showing another without swapping
 --- the buffer out of its window, which would fire the Buf* autocommands on every
 --- keystroke of a file list.
 --- @return integer bufnr
 function M.create_buffer()
-  return util.scratch_buffer(views)
+  return util.scratch_buffer(release)
 end
 
 --- The row a commit's header folds from. The subject above it stays out of the
@@ -533,17 +551,6 @@ local function restore_folds(view, states)
   end
 end
 
---- A view with more open rows than this is shown before their syntax is
---- collected, and the syntax is filled in afterwards. Collecting is most of the
---- cost of a large view, but colors appearing a moment late would only flicker
---- on the small views that are redrawn all the time, such as a file being
---- staged hunk by hunk.
-local PROGRESSIVE_ROWS = 1000
-
---- How long one step of filling in the syntax may run before it yields to the
---- editor. A file is never split, so a step overruns by up to one file.
-local STEP_BUDGET_MS = 10
-
 --- The longest line, in bytes, whose syntax is collected and whose words are
 --- compared: the diff buffer's 'synmaxcol', where 0 means no limit, as it does
 --- for Vim.
@@ -565,60 +572,26 @@ local function highlight_max_col(buf)
   return col > 0 and col or math.huge
 end
 
---- The rows of one file whose syntax is collected together, and the rows of
---- each version they show.
---- @class gitview.FillJob
---- @field file integer index into `gitview.View.files`
---- @field rows integer[] 1-based rows of the view
---- @field want table<string, table<integer, true>> rows of each version
-
---- The rows each file occupies, split into those drawn open and those folded
---- away.
----
---- Only a fraction of each version is open to begin with. The legacy syntax path
---- probes byte by byte, so telling it which rows matter keeps what the reader
---- waits for bounded by the size of the diff rather than the size of the file.
---- @param view gitview.View
---- @param max_col number from `highlight_max_col`
---- @return gitview.FillJob[] open by file
---- @return gitview.FillJob[] folded by file
-local function rows_by_file(view, max_col)
-  local open, folded = {}, {}
-  for i = 1, #view.files do
-    open[i] = { file = i, rows = {}, want = { old = {}, new = {}, index = {} } }
-    folded[i] = { file = i, rows = {}, want = { old = {}, new = {}, index = {} } }
-  end
-  for row, l in ipairs(view.lines) do
-    if dlib.has_syntax(l) and #l.text <= max_col then
-      local job = (l.folded and folded or open)[l.file]
-      table.insert(job.rows, row)
-      job.want[l.side][l.row] = true
-    end
-  end
-  return open, folded
-end
-
---- Collect one file's syntax from its ghost buffers and replay it onto `buf`.
----
---- A version none of whose rows are wanted is not collected from at all. That
---- skips parsing it too, which is what a parse costs whatever the query is
---- restricted to: the old side of an added file, and both sides of a file
---- whose lines are all longer than 'synmaxcol'.
 --- @param buf integer
+--- @param f gitview.File
 --- @param view gitview.View
---- @param job gitview.FillJob from `rows_by_file`
-local function fill_file(buf, view, job)
-  local f = view.files[job.file]
-  local want = job.want
-  local function collect(side_buf, rows)
-    return side_buf and next(rows) and hl.collect(side_buf, f.lang, rows) or {}
+--- @param rows integer[] 1-based rows of the view, all of `f`
+local function color_file(buf, view, f, rows)
+  local want = { old = {}, new = {}, index = {} }
+  for _, row in ipairs(rows) do
+    local l = view.lines[row]
+    want[l.side][l.row] = true
+  end
+  -- Skipping a version none of whose rows are wanted skips parsing it too.
+  local function collect(side_buf, wanted)
+    return side_buf and next(wanted) and hl.collect(side_buf, f.lang, wanted) or {}
   end
   local segs = {
     old = collect(f.old_buf, want.old),
     new = collect(f.new_buf, want.new),
     index = collect(f.index_buf, want.index),
   }
-  for _, row in ipairs(job.rows) do
+  for _, row in ipairs(rows) do
     local l = view.lines[row]
     for _, s in ipairs(segs[l.side][l.row] or {}) do
       -- `end_col == -1` marks a capture that continues past this row
@@ -634,116 +607,67 @@ local function fill_file(buf, view, job)
   end
 end
 
---- The files in the order their syntax is filled in: the one the cursor is in,
---- then those below it, then those above. That puts what is on screen first
---- without asking the window what it shows, which it does not know until it has
---- been redrawn.
 --- @param buf integer
---- @param view gitview.View
---- @return integer[]
-local function fill_order(buf, view)
-  local win = vim.fn.win_findbuf(buf)[1]
-  local cursor = win and vim.api.nvim_win_get_cursor(win)[1] or 1
-  local at = 1
-  for i, f in ipairs(view.files) do
-    if f.row <= cursor then
-      at = i
-    end
-  end
-  local order = {}
-  for i = at, #view.files do
-    order[#order + 1] = i
-  end
-  for i = at - 1, 1, -1 do
-    order[#order + 1] = i
-  end
-  return order
-end
-
---- Replay the syntax of every file onto `buf`, then free the ghost buffers.
----
---- The open rows come first and the folded ones after, since those are only
---- seen once the reader opens a fold. A large view gets even its open rows in
---- steps scheduled after the draw, so that its text is on screen before the
---- colors are; the folded rows always do, since they cover every unchanged line
---- of every file. A step finding that `buf` no longer shows the view gives up:
---- the view has been replaced, and its colors would land on someone else's rows.
----
---- The screen is redrawn explicitly, before the first step and after each one.
---- Neovim puts off its own redraw while an event is already waiting to run, and
---- a step's timer always is by then, so the text would otherwise appear only
---- together with the last of the colors.
---- @param buf integer
---- @param view gitview.View
-local function fill_syntax(buf, view)
-  local open, folded = rows_by_file(view, highlight_max_col(buf))
-  local jobs = {} --- @type gitview.FillJob[]
-  local order = fill_order(buf, view)
-  local open_rows = 0
-  for _, file in ipairs(order) do
-    jobs[#jobs + 1] = open[file]
-    open_rows = open_rows + #open[file].rows
-  end
-  local first_folded = #jobs + 1
-  for _, file in ipairs(order) do
-    if #folded[file].rows > 0 then
-      jobs[#jobs + 1] = folded[file]
-    end
-  end
-
-  local next_job = 1
-  if open_rows <= PROGRESSIVE_ROWS then
-    for i = 1, first_folded - 1 do
-      fill_file(buf, view, jobs[i])
-    end
-    next_job = first_folded
-  end
-  if next_job > #jobs then
-    vlib.dispose(view)
+--- @param coloring gitview.Coloring
+local function color_waiting(buf, coloring)
+  if colorings[buf] ~= coloring then
     return
   end
-
-  -- Until the last step, which is when the view is fully colored.
-  local span = perf.start('syntax.background', { jobs = #jobs - next_job + 1 })
-  local steps = 0
-  local function step()
-    if views[buf] ~= view then
-      vlib.dispose(view)
-      span:finish({ steps = steps, replaced = true })
-      return
-    end
-    steps = steps + 1
-    local deadline = vim.uv.hrtime() + STEP_BUDGET_MS * 1e6
-    repeat
-      fill_file(buf, view, jobs[next_job])
-      next_job = next_job + 1
-    until next_job > #jobs or vim.uv.hrtime() >= deadline
-    vim.cmd.redraw()
-    if next_job > #jobs then
-      vlib.dispose(view)
-      span:finish({ steps = steps })
-    else
-      -- A timer rather than `vim.schedule`: the event queue runs whatever is
-      -- scheduled while it is being drained, so a chain of `vim.schedule`d
-      -- steps would run back to back without letting a keystroke in.
-      vim.defer_fn(step, 0)
-    end
+  local view = views[buf]
+  local span = perf.start('syntax', { rows = #coloring.waiting })
+  local by_file = {}
+  for _, row in ipairs(coloring.waiting) do
+    local file = view.lines[row].file
+    by_file[file] = by_file[file] or {}
+    table.insert(by_file[file], row)
   end
-  -- Redrawn by hand here and after each step: Neovim puts off its own redraw
-  -- while an event is waiting, and the next step's timer always is, so the text
-  -- would show up only with the last of the colors.
+  coloring.waiting = {}
+  for file, rows in pairs(by_file) do
+    color_file(buf, view, view.files[file], rows)
+  end
   vim.cmd.redraw()
-  vim.defer_fn(step, 0)
+  span:finish()
 end
+
+--- Have a row's syntax colored soon, unless it has been already.
+--- @param buf integer
+--- @param row integer 1-based
+local function request_color(buf, row)
+  local coloring, view = colorings[buf], views[buf]
+  if not coloring or coloring.seen[row] then
+    return
+  end
+  coloring.seen[row] = true
+  local l = view.lines[row]
+  if not dlib.has_syntax(l) or #l.text > coloring.max_col then
+    return
+  end
+  table.insert(coloring.waiting, row)
+  if #coloring.waiting == 1 then
+    -- A timer rather than `vim.schedule`: Neovim does not send the screen to the
+    -- terminal while an event is waiting, so the text would show up only
+    -- together with its colors.
+    vim.defer_fn(function()
+      color_waiting(buf, coloring)
+    end, 0)
+  end
+end
+
+vim.api.nvim_set_decoration_provider(ns_syntax, {
+  on_win = function(_, _, buf)
+    return colorings[buf] ~= nil
+  end,
+  on_line = function(_, _, buf, row)
+    request_color(buf, row + 1)
+  end,
+})
 
 --- Replace whatever `buf` holds with `view`.
 ---
---- The view's ghost buffers are this function's to free from here on: its
---- syntax may still be being collected from them after it returns.
+--- The view's ghost buffers are this module's to free from here on.
 --- @param buf integer from `create_buffer`
 --- @param view gitview.View
 function M.draw(buf, view)
-  -- Up to the text being on screen; `syntax.background` covers what is left.
   local span = perf.start('draw', { rows = #view.lines })
   M.ensure_highlights()
   vim.bo[buf].modifiable = true
@@ -761,14 +685,13 @@ function M.draw(buf, view)
   end
   -- 'foldexpr' is evaluated while the lines are being replaced, so the view it
   -- reads has to be the new one by then.
+  release(buf)
   views[buf] = view
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, texts)
+  colorings[buf] = { max_col = highlight_max_col(buf), seen = {}, waiting = {} }
   restore_folds(view, folds)
 
-  -- 1. syntax, replayed from the ghost buffers: last, since it may be left for
-  --    later. See `fill_syntax`.
-
-  -- 2. full-line backgrounds: the diff colors, and the separator and file
+  -- 1. full-line backgrounds: the diff colors, and the separator and file
   --    header lines, which are ordinary buffer lines so that a selection across
   --    them yanks what is on screen.
   --    `line_hl_group` would be simpler, but it is painted outside the extmark
@@ -808,7 +731,7 @@ function M.draw(buf, view)
     end
   end
 
-  -- 3. word-level highlights on paired change lines
+  -- 2. word-level highlights on paired change lines
   for _, pair in ipairs(dlib.change_pairs(view.lines, highlight_max_col(buf))) do
     local del_row, add_row = pair[1], pair[2]
     local del_l, add_l = view.lines[del_row], view.lines[add_row]
@@ -834,7 +757,7 @@ function M.draw(buf, view)
     end
   end
 
-  -- 4. the `+` and `-` graph of each stat row, colored as git colors it
+  -- 3. the `+` and `-` graph of each stat row, colored as git colors it
   --    A path can hold a `|` of its own, so the graph is looked for after the
   --    last one; a binary file's `Bin 0 -> 3 bytes` has no graph to color.
   for row0, l in ipairs(view.lines) do
@@ -859,7 +782,6 @@ function M.draw(buf, view)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
 
-  fill_syntax(buf, view)
   span:finish()
 end
 
@@ -913,7 +835,7 @@ function M.notice(buf, text)
   vim.api.nvim_buf_clear_namespace(buf, ns_diff, 0, -1)
   vim.api.nvim_buf_clear_namespace(buf, ns_marks, 0, -1)
   -- before the lines, so that 'foldexpr' does not fold them by the old view
-  views[buf] = nil
+  release(buf)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { text })
   vim.api.nvim_buf_set_extmark(buf, ns_diff, 0, 0, {
     end_row = 1,
@@ -1351,8 +1273,8 @@ end
 --- syntax replayed onto it, cut to `width` display cells. Tabs are expanded
 --- here, since how wide one is has to be known to cut the line anyway.
 ---
---- The syntax of a folded row is filled in after the rest of the view, so a run
---- shown before then reads as plain text, and is redrawn once it is colored.
+--- The line may not be the one the fold is drawn at, so its colors are asked for
+--- here.
 --- @param buf integer
 --- @param view gitview.View
 --- @param first integer 1-based first row of the run
@@ -1371,6 +1293,7 @@ local function first_line_chunks(buf, view, first, last, width)
     return {}
   end
   local text = view.lines[row].text
+  request_color(buf, row)
 
   -- Which group paints each byte: the mark of the highest priority, and of two
   -- at the same priority the one set later, as when they are drawn.

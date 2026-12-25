@@ -1,4 +1,5 @@
 local dlib = require('gitview.diff.lines')
+local helpers = dofile('tests/helpers.lua')
 local hl = require('gitview.diff.highlight')
 local render = require('gitview.diff.render')
 
@@ -74,6 +75,7 @@ end)
 test('each file is highlighted with its own language', function()
   vim.cmd('syntax enable')
   local buf, view = build({ LUA, PERL })
+  helpers.color_all(buf)
   local ns = vim.api.nvim_get_namespaces()['gitview.syntax']
   local by_file = { {}, {} }
   for i, l in ipairs(view.lines) do

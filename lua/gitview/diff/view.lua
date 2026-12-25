@@ -222,9 +222,8 @@ function M.prepend(view, header)
   view.header_rows = #header
 end
 
---- Free the ghost buffers. They exist only to be read by `highlight.collect`, and
---- a view handed to `render.draw` is freed by it once its syntax has been
---- replayed onto the diff buffer, which may be some time after the draw.
+--- Free the ghost buffers. A view handed to `render.draw` is freed by it once
+--- the diff buffer shows something else.
 ---
 --- The handles are cleared as well, so that a later attempt to read a version
 --- fails outright rather than addressing some unrelated buffer.

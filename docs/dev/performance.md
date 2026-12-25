@@ -5,46 +5,37 @@ how to measure it. The numbers show proportions, and were taken on one machine.
 
 ## Cost model
 
-Diffing is free. Everything expensive is either a subprocess or highlight collection, and both
-scale with the number of files rather than the size of the diff. Anyone optimising this should
-look at highlight collection first and subprocesses second.
+Diffing is cheap, and so is coloring, which is done only for the rows on screen. What is left is drawing,
+which follows the number of rows, and subprocesses.
 
-One commit of 52 files, drawn as 8300 open rows into a configured diff window:
+One commit of 60 Lua files, 23,000 rows with the folded ones, in a configured diff window:
 
-| phase                                         | time       | share |
-| --------------------------------------------- | ---------- | ----- |
-| Enumerate changes (2 subprocesses)            | 23 ms      | 5%    |
-| Read both versions (1 batched subprocess)     | 19 ms      | 5%    |
-| Read the message and stat (2 subprocesses)    | 13 ms      | 3%    |
-| `vim.diff`, line list and scratch buffers     | 11 ms      | 3%    |
-| Collect highlights (of which parsing: 109 ms) | 248 ms     | 59%   |
-| Fill the buffer and set extmarks              | 106 ms     | 25%   |
-| **total**                                     | **422 ms** |       |
+| phase                                      | time       |
+| ------------------------------------------ | ---------- |
+| Enumerate changes (2 subprocesses)         | 23 ms      |
+| Read both versions (1 batched subprocess)  | 20 ms      |
+| Read the message and stat (2 subprocesses) | 25 ms      |
+| Line list and scratch buffers              | 17 ms      |
+| Draw                                       | 206 ms     |
+| **total until shown**                      | **315 ms** |
+| Color the rows on screen, afterwards       | 12 ms      |
 
 A process spawn costs ~3.6 ms, which is why versions are read in one batched subprocess rather
 than one per file.
 
-### Folded rows
-
 Every unchanged line is in the buffer, folded, so a view's row count follows the size of its files
-rather than of its diff. One 50,000-line Lua file with one line changed, in a configured window:
-
-| phase                                  | folded  | only open rows |
-| -------------------------------------- | ------- | -------------- |
-| Draw, open rows colored                | 430 ms  | 267 ms         |
-| of which `'foldexpr'`                  | ~170 ms | —              |
-| Folded rows colored, in the background | 1.3 s   | —              |
-
-`'foldexpr'` is the one cost paid on every draw. Most of the rest of the 267 ms is parsing the two
-versions, which happens whether or not the unchanged lines are in the buffer.
+rather than of its diff. `'foldexpr'` runs for each of them on every draw: ~170 ms for a 50,000-line file.
 
 ## Rules that keep it fast
 
-### Query only the rows shown
+### Color only the rows on screen
 
-The parse covers the whole buffer, which is what preserves context, but only the rows displayed are
-queried. On a 363-line file a full captures pass costs 4.31 ms against 0.27 ms for the three ranges
-shown.
+A view is shown without syntax colors, and each row gets them right after it is first drawn. Rows in a
+closed fold or off the screen cost nothing. Colors arriving a moment late is the accepted price.
+
+What is left scales with one file rather than the view: Tree-sitter parses a whole version before its
+first row can be colored, and Neovim is blocked meanwhile. For two versions of 50,000 lines of Lua that
+is ~0.6 s.
 
 ### Keep scratch buffers away from `FileType`
 
@@ -64,7 +55,7 @@ difference under `--clean`, so this is a possibility rather than a known case.
 
 Versions of the same filetype take turns in one buffer that has the syntax file loaded, which happens only
 when their colors are collected. A commit of 32 scss files is shown in 169 ms, against 400 ms with a buffer
-loading the file for each version. The colors are complete ~6% later.
+loading the file for each version.
 
 - **Some syntax files read the buffer as they load**, such as `sh` for the shebang. Those are found by looking
   through the file, and are loaded for every version.
@@ -96,22 +87,7 @@ past `'synmaxcol'` were left out of collecting, parsing and word diffing, and ta
 line goes uncolored, since the query is restricted by row and the part before the limit would cost
 nearly what the whole line does.
 
-A line just under the limit still costs in full: 200 lines of ~2.8 KB take 3.3 s, and are not filled
-progressively, since that is decided by rows.
-
-### Fill large views progressively
-
-A view of more than 1000 open rows gets its text, diff colors and word highlights at once, and their
-syntax afterwards, starting with the file the cursor is in. The total is unchanged, but the reader is
-not waiting on files that are not on screen.
-
-| open rows | shown  | fully colored |
-| --------- | ------ | ------------- |
-| 1513      | 52 ms  | 99 ms         |
-| 8300      | 121 ms | 371 ms        |
-
-Small views stay synchronous. They are the ones redrawn constantly, such as a file being staged hunk by
-hunk, where colors arriving a moment late would flicker on every keystroke.
+A line just under the limit still costs in full: a screen of lines of ~2.8 KB blocks for ~0.4 s.
 
 ## Measuring it
 
@@ -176,7 +152,7 @@ when its step ends, so a step comes after the ones inside it.
 21:51:50.194 detail 17.4ms
 21:51:50.225 draw 30.9ms rows=1129
 21:51:50.225 select 95.6ms gen=6 kind=commit
-21:51:50.240 syntax.background 16.1ms jobs=2 steps=2
+21:51:50.240 syntax 11.6ms rows=46
 ```
 
 ### Measuring a phase precisely

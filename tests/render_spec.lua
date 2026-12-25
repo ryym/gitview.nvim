@@ -1,4 +1,5 @@
 local dlib = require('gitview.diff.lines')
+local helpers = dofile('tests/helpers.lua')
 local hl = require('gitview.diff.highlight')
 local render = require('gitview.diff.render')
 
@@ -84,6 +85,7 @@ test('a deleted line inside a long string is still highlighted as a string', fun
   -- The whole point of the ghost buffers: this line means nothing on its own,
   -- only the surrounding `[[ ]]` makes it a string.
   local buf, view = build()
+  helpers.color_all(buf)
   local row
   for i, l in ipairs(view.lines) do
     if l.kind == 'del' and l.text:find('plain prose') then
@@ -144,6 +146,7 @@ end)
 
 test('syntax marks sit above the line background and below the word marks', function()
   local buf, view = build()
+  helpers.color_all(buf)
   local syn, line_prio, word_prio
   for i, l in ipairs(view.lines) do
     if l.kind == 'add' and l.text:find('a, b, c') then
@@ -163,6 +166,7 @@ end)
 
 test('highlight ranges never exceed the line they are on', function()
   local buf, view = build()
+  helpers.color_all(buf)
   for i, l in ipairs(view.lines) do
     for _, m in ipairs(marks(buf, 'gitview.syntax', i - 1)) do
       assert(m[4].end_col <= #l.text, ('row %d: end_col %d > %d'):format(i, m[4].end_col, #l.text))
@@ -366,17 +370,9 @@ local function text_of(chunks)
   return table.concat(out)
 end
 
---- Wait for the syntax of every row, folded ones included, to be replayed.
---- @param view gitview.View
-local function wait_filled(view)
-  assert(vim.wait(1000, function()
-    return view.files[1].old_buf == nil
-  end), 'the syntax was never filled in')
-end
-
 test('a closed run reads as its first line and how many lines it holds', function()
   local buf, view = build(1)
-  wait_filled(view)
+  helpers.color_all(buf)
   -- rows 11-13 are `end`, a blank line and `return M`
   eq('end', view.lines[11].text)
   local chunks = foldtext_of(buf, 60, 11, 13)
@@ -427,6 +423,7 @@ end
 
 test("a line longer than 'synmaxcol' gets no syntax, and a shorter one does", function()
   local buf, view = build_with_synmaxcol(#'  return a + b')
+  helpers.color_all(buf)
   local long, short
   for i, l in ipairs(view.lines) do
     if l.text == 'function M.add(a, b, c)' then
@@ -458,6 +455,7 @@ end)
 
 test("a 'synmaxcol' of 0 leaves every line its syntax", function()
   local buf, view = build_with_synmaxcol(0)
+  helpers.color_all(buf)
   for i, l in ipairs(view.lines) do
     if l.text == 'function M.add(a, b, c)' then
       assert(#marks(buf, 'gitview.syntax', i - 1) > 0, 'the line lost its syntax')
@@ -465,22 +463,75 @@ test("a 'synmaxcol' of 0 leaves every line its syntax", function()
   end
 end)
 
--- A folded row is only seen once its fold is opened, so its syntax is left
--- until after the open rows have theirs.
-test('the rows folded away get their syntax too, after the rest', function()
-  local buf, view = build(1)
-  local row
-  for i, l in ipairs(view.lines) do
-    if l.folded and l.text == 'return M' then
-      row = i - 1
-    end
+--- @param buf integer
+--- @param fn fun(win: integer)
+local function in_diff_window(buf, fn)
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = 'editor',
+    width = 60,
+    height = 10,
+    row = 0,
+    col = 0,
+  })
+  render.set_window_defaults(win)
+  render.fix_window(win)
+  local ok, err = pcall(fn, win)
+  vim.api.nvim_win_close(win, true)
+  assert(ok, err)
+end
+
+--- @param buf integer
+--- @param row integer 1-based
+--- @return boolean
+local function is_colored(buf, row)
+  return #marks(buf, 'gitview.syntax', row - 1) > 0
+end
+
+test('a row gets its syntax once it is scrolled to', function()
+  local lines = {}
+  for i = 1, 50 do
+    lines[i] = 'local v = ' .. i
   end
-  assert(row, 'expected the fixture to fold the last line away')
-  local done = vim.wait(1000, function()
-    return #marks(buf, 'gitview.syntax', row) > 0
+  local buf = build(3, {}, lines)
+  in_diff_window(buf, function()
+    helpers.redraw_colored()
+    eq({ true, false }, { is_colored(buf, 1), is_colored(buf, 50) })
+    vim.cmd('normal! G')
+    helpers.redraw_colored()
+    eq({ true, false }, { is_colored(buf, 50), is_colored(buf, 25) })
   end)
-  assert(done, 'the folded row was never highlighted')
-  eq(nil, view.files[1].old_buf, 'and the ghost buffers are freed once it is')
+end)
+
+test('a folded row gets its syntax once its fold is opened', function()
+  local buf, view = build(1)
+  eq({ 'return M', true }, { view.lines[13].text, view.lines[13].folded })
+  in_diff_window(buf, function()
+    vim.cmd('normal! G')
+    helpers.redraw_colored()
+    eq(false, is_colored(buf, 13))
+    vim.cmd('normal! zo')
+    helpers.redraw_colored()
+    eq(true, is_colored(buf, 13))
+  end)
+end)
+
+test('a closed run starting with a blank line shows its code colored', function()
+  local old = { 'x', 'y', '', 'local y = 1', 'z' }
+  local new = vim.deepcopy(old)
+  new[1] = 'X'
+  local buf, view = build(1, old, new)
+  eq({ '', true }, { view.lines[4].text, view.lines[4].folded })
+  in_diff_window(buf, function(win)
+    vim.cmd.redraw()
+    local pos = vim.fn.screenpos(win, 4, 1)
+    local plain = vim.fn.screenattr(pos.row, pos.col)
+    helpers.redraw_colored()
+    eq('l', vim.fn.screenstring(pos.row, pos.col))
+    assert(
+      vim.fn.screenattr(pos.row, pos.col) ~= plain,
+      'the fold was not redrawn with its colors'
+    )
+  end)
 end)
 
 -- The groups whose colors we compute; the rest are plain `default link`s, which
@@ -728,76 +779,45 @@ test('draw replaces the previous view entirely', function()
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
---- A view of several Lua files with every line changed: enough rows that its
---- syntax is filled in after the draw rather than during it.
---- @return gitview.View
-local function large_view()
-  local sources = {}
-  for i = 1, 3 do
-    local old, new = {}, {}
-    for n = 1, 300 do
-      old[n] = ('local v%d = %d'):format(n, n)
-      new[n] = ('local v%d = "%d"'):format(n, n)
-    end
-    sources[i] = {
-      path = ('/tmp/f%d.lua'):format(i),
-      label = ('f%d.lua'):format(i),
-      ft = 'lua',
-      old_lines = old,
-      new_lines = new,
-    }
+test('a view is freed once its buffer shows something else', function()
+  local function ghosts_of(view)
+    return { view.files[1].old_buf, view.files[1].new_buf }
   end
-  local view = require('gitview.diff.view').build(sources, 'HEAD', 3, { algorithm = 'histogram' })
-  return assert(view)
-end
+  local function valid(ghosts)
+    return vim.tbl_map(vim.api.nvim_buf_is_valid, ghosts)
+  end
+  local buf, view = build()
+  local ghosts = ghosts_of(view)
+  helpers.color_all(buf)
+  eq({ true, true }, valid(ghosts))
 
---- Whether every ghost buffer of `view` has been freed, which is the last thing
---- filling in its syntax does.
---- @param view gitview.View
---- @return boolean
-local function disposed(view)
-  for _, f in ipairs(view.files) do
-    if f.old_buf or f.new_buf then
-      return false
-    end
-  end
-  return true
-end
+  view = tiny_view('local z = 1')
+  render.draw(buf, view)
+  eq({ false, false }, valid(ghosts), 'after another view')
 
-test('a large view is shown first and its syntax filled in afterwards', function()
-  local view = large_view()
-  local ghosts = { view.files[1].old_buf, view.files[3].new_buf }
-  local buf = render.render(view)
-  eq(#view.lines, vim.api.nvim_buf_line_count(buf))
-  local syntax = vim.api.nvim_get_namespaces()['gitview.syntax']
-  eq({}, vim.api.nvim_buf_get_extmarks(buf, syntax, 0, -1, {}))
+  ghosts = ghosts_of(view)
+  render.notice(buf, 'nothing')
+  eq({ false, false }, valid(ghosts), 'after a notice')
 
-  assert(vim.wait(5000, function()
-    return disposed(view)
-  end), 'syntax was never filled in')
-  -- every file got its colors, not only the first
-  for _, f in ipairs(view.files) do
-    assert(#marks(buf, 'gitview.syntax', f.row) > 0, 'no syntax below ' .. f.label)
-  end
-  for _, b in ipairs(ghosts) do
-    eq(false, vim.api.nvim_buf_is_valid(b))
-  end
+  view = tiny_view('local z = 1')
+  ghosts = ghosts_of(view)
+  render.draw(buf, view)
   vim.api.nvim_buf_delete(buf, { force = true })
+  eq({ false, false }, valid(ghosts), 'after the buffer is gone')
 end)
 
-test('a view replaced before its syntax is filled in leaves nothing behind', function()
-  local view = large_view()
-  local buf = render.render(view)
-  render.draw(buf, tiny_view('local z = 1'))
-
-  assert(vim.wait(5000, function()
-    return disposed(view)
-  end), 'the replaced view was never freed')
+test('a view replaced before it is colored leaves nothing behind', function()
+  local buf = build()
+  in_diff_window(buf, function()
+    vim.cmd.redraw()
+    render.draw(buf, tiny_view('local z = 1'))
+    helpers.redraw_colored()
+  end)
   local syntax = vim.api.nvim_get_namespaces()['gitview.syntax']
   for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, syntax, 0, -1, {})) do
-    assert(m[2] == 0, 'the replaced view colored row ' .. m[2])
+    eq(0, m[2])
   end
-  vim.api.nvim_buf_delete(buf, { force = true })
+  eq(true, is_colored(buf, 1))
 end)
 
 -- A marker is no code in any language, and a parser makes an error of it. The
@@ -820,6 +840,7 @@ test('a conflict colors its code but not its markers', function()
     },
   }, 'HEAD', 3, { algorithm = 'histogram' }))
   local buf = render.render(view)
+  helpers.color_all(buf)
   for row = 1, #view.lines - 1 do
     local l = view.lines[row + 1]
     local n = #marks(buf, 'gitview.syntax', row)

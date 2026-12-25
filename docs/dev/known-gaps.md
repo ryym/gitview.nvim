@@ -63,3 +63,12 @@ _Recorded 2026-12-22_
 - A conflicted merge's `MERGE_MSG` then commits its scissors line and `# Conflicts:` list, unless
   deleted by hand.
 - Fixing it means copying git's scissors line, which depends on `core.commentChar`.
+
+## Jumping into a long block can miscolor it without a parser
+
+_Recorded 2026-12-25_
+
+- Vim's `:syntax` looks back only so many lines for the state a row starts in, as few as 10 for scss,
+  so a jump into the middle of a longer comment or an embedded `<style>` can color it as something else.
+- It is what Vim does in the file's own buffer too.
+- `:syntax sync fromstart` would get it right, at 160-350 ms per jump near the end of 5000 lines.

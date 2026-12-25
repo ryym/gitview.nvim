@@ -51,9 +51,10 @@ For each file:
 3. Load each whole version into a scratch buffer, so that the highlighter sees full
    context rather than a fragment.
 
-Then once for the view: collect highlights for the rows shown, draw the text and replay
-the highlights, and discard the scratch buffers. Tree-sitter and legacy `:syntax` both
-produce the same thing, and nothing downstream knows which ran.
+Then once for the view, draw the text. Highlights are collected and replayed only for the
+rows that reach the screen, right after they do, so the scratch buffers live as long as the
+view is shown. Tree-sitter and legacy `:syntax` both produce the same thing, and nothing
+downstream knows which ran.
 
 Three shapes of view replace step 2:
 

@@ -639,7 +639,9 @@ local CURSOR_PRIORITY = vim.hl.priorities.user + 1
 --- @return integer bufnr
 function M.create_buffer()
   M.setup_highlights()
-  return util.scratch_buffer(states)
+  return util.scratch_buffer(function(buf)
+    states[buf] = nil
+  end)
 end
 
 --- @param buf integer from `create_buffer`
