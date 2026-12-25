@@ -122,10 +122,7 @@ function M.files(entries, root)
     end
   end
   if #tracked > 0 then
-    -- Take the paths literally, or `a[1].txt` would restore `a1.txt` too.
-    local res = git.run({
-      'git',
-      '--literal-pathspecs',
+    local res = git.run_on_paths({
       'restore',
       '--worktree',
       '--pathspec-from-file=-',

@@ -69,6 +69,19 @@ function M.run(cmd, cwd, opts)
   }
 end
 
+--- `M.run` for a git command that takes files as pathspecs. They are matched
+--- literally, or `a[1].txt` would name `a1.txt` too.
+---
+--- Not every command gets this: git passes the setting on to its children, and
+--- a hook that an autosquash runs may use patterns of its own.
+--- @param args string[] argv after `git`
+--- @param cwd string
+--- @param opts? table as for `M.run`
+--- @return gitview.GitResult
+function M.run_on_paths(args, cwd, opts)
+  return M.run(vim.list_extend({ 'git', '--literal-pathspecs' }, args), cwd, opts)
+end
+
 --- Start a command that can be stopped with `M.terminate`, and hand its result
 --- to `done` once it exits.
 ---
@@ -396,7 +409,7 @@ end
 --- @param cwd string
 --- @return string? mode six octal digits
 function M.index_mode(path, cwd)
-  local res = M.run({ 'git', 'ls-files', '-s', '--', path }, cwd)
+  local res = M.run_on_paths({ 'ls-files', '-s', '--', path }, cwd)
   if not res.ok then
     return nil
   end
@@ -732,8 +745,8 @@ local function changed_since(old, untracked, cwd)
   local opts = { env = { GIT_INDEX_FILE = index } }
   -- The paths go in on stdin, since a working tree can hold more of them than a
   -- command line does.
-  local added = M.run(
-    { 'git', 'add', '--intent-to-add', '--pathspec-from-file=-', '--pathspec-file-nul' },
+  local added = M.run_on_paths(
+    { 'add', '--intent-to-add', '--pathspec-from-file=-', '--pathspec-file-nul' },
     cwd,
     vim.tbl_extend('force', opts, { stdin = table.concat(untracked, '\0') })
   )

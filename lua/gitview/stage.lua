@@ -15,7 +15,7 @@ local M = {}
 
 --- @class gitview.StageAction
 --- @field what string the command, as the user would recognise it in an error
---- @field args string[] argv after `git`
+--- @field args string[] argv after `git`, for `git.run_on_paths`
 --- @field stdin string? fed to the command; the paths, when there may be more of
 ---        them than a command line takes
 
@@ -172,7 +172,7 @@ end
 --- @return gitview.GitError? err
 function M.run(action, root)
   local opts = action.stdin and { stdin = action.stdin } or nil
-  local res = git.run(vim.list_extend({ 'git' }, action.args), root, opts)
+  local res = git.run_on_paths(action.args, root, opts)
   if res.ok then
     return nil
   end

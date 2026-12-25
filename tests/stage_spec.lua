@@ -227,3 +227,33 @@ test('unstages a directory before the first commit', function()
     eq('?? d/\n', repo.git('status', '--short'))
   end)
 end)
+
+-- git takes a path as a pattern, which `a[1].txt` is one of, matching `a1.txt`.
+test('staging and unstaging take a path with glob characters literally', function()
+  helpers.with_repo(function(repo)
+    local function run_both(e_action, all_action, expected)
+      for _, action in ipairs({ e_action, all_action }) do
+        local before = repo.git('write-tree')
+        eq(nil, stage.run(assert(action), repo.root))
+        eq(expected, repo.git('status', '--short'))
+        repo.git('read-tree', vim.trim(before))
+      end
+    end
+    repo.write('a[1].txt', { 'one' })
+    repo.write('a1.txt', { 'one' })
+    repo.git('add', '-A')
+
+    local e = entry_for(repo, 'a[1].txt')
+    run_both(stage.unstage(e, false), stage.unstage_all({ e }, false, 'x'), 'A  a1.txt\n?? a[1].txt\n')
+
+    repo.commit('init')
+    repo.write('a[1].txt', { 'two' })
+    repo.write('a1.txt', { 'two' })
+    e = entry_for(repo, 'a[1].txt')
+    run_both(stage.stage(e), stage.stage_all({ e }, 'x'), ' M a1.txt\nM  a[1].txt\n')
+
+    repo.git('add', '-A')
+    e = entry_for(repo, 'a[1].txt')
+    run_both(stage.unstage(e, true), stage.unstage_all({ e }, true, 'x'), 'M  a1.txt\n M a[1].txt\n')
+  end)
+end)

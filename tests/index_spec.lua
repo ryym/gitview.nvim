@@ -239,6 +239,19 @@ test('an executable file keeps its mode', function()
   end)
 end)
 
+test('the mode is not taken from a file the path matches as a pattern', function()
+  helpers.with_repo(function(repo)
+    repo.write('a1.txt', { 'one' })
+    vim.fn.setfperm(repo.root .. '/a1.txt', 'rwxr-xr-x')
+    repo.write('a[1].txt', { 'one' })
+    repo.commit('init')
+    repo.write('a[1].txt', { 'one', 'two' })
+
+    eq(nil, apply_all(repo, 'a[1].txt', 'stage'))
+    assert(repo.git('ls-files', '-s', '--', ':(literal)a[1].txt'):match('^100644 '), 'mode changed')
+  end)
+end)
+
 -- An untracked executable has no index entry to carry a mode over from, so the
 -- working tree is the only thing that can say what it is.
 test('an untracked executable is staged as executable', function()
