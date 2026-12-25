@@ -122,7 +122,8 @@ on a slowdown.
 
 ```
 scenario               metric        median   baseline   change
-file_rewrite           full_ms        366.8      381.3      -4%
+file_rewrite           block_ms       302.4      298.9      +1%
+                       full_ms        366.8      381.3      -4%
                        move_ms          0.5        0.6      -2%
                        page_ms          3.0        2.8      +7%
                        shown_ms        68.7       71.2      -4%
@@ -131,6 +132,8 @@ file_rewrite           full_ms        366.8      381.3      -4%
 - **A scenario is a repository and what a user does in it.** Nothing reaches into the plugin's modules, so
   a scenario survives a change to how a view is built. They are listed in `bench/scenarios.lua`.
 - **`shown_ms` and `full_ms`.** From the key to the view being on screen, and to nothing being left to do.
+- **`block_ms`.** The longest a key pressed meanwhile would have waited. A view can be on screen early and
+  still leave Neovim frozen while its colors are filled in.
 - **Each sample is a Neovim of its own**, under `--clean`, so that a sample does not inherit another's
   caches. `BENCH_N` sets how many are taken, and the median is reported.
 - **The history is `.local/bench/history.jsonl`**, never committed, since the numbers belong to the machine.
