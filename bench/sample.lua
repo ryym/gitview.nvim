@@ -147,9 +147,41 @@ local function shown_at()
   return inside or after or select_finish
 end
 
+-- libuv takes a timer's start from a time it caches, stale after long work. A
+-- timer started then would run ahead of one already due, and hide the gap
+-- between two steps from `watch_blocking`.
+local defer_fn = vim.defer_fn
+vim.defer_fn = function(fn, ms)
+  vim.uv.update_time()
+  return defer_fn(fn, ms)
+end
+
+--- Measure the longest time the main loop leaves a keystroke waiting.
+---
+--- The ticks are scheduled on the main loop: a bare uv timer would also fire
+--- while Neovim waits on a synchronous subprocess.
+--- @return fun(): number stop returns the longest gap between ticks, in ms
+local function watch_blocking()
+  local last, longest, stopped = vim.uv.hrtime(), 0, false
+  local function tick()
+    local now = vim.uv.hrtime()
+    longest = math.max(longest, now - last)
+    last = now
+    if not stopped then
+      vim.defer_fn(tick, 1)
+    end
+  end
+  vim.defer_fn(tick, 1)
+  return function()
+    stopped = true
+    return longest / 1e6
+  end
+end
+
 --- @class gitview.BenchTiming
 --- @field shown number? ms until the screen showed the selection's view
 --- @field full number ms until nothing was left to do, and that was on screen
+--- @field block number the longest ms a keystroke would have waited meanwhile
 
 --- @class gitview.BenchContext
 --- @field keys fun(keys: string): gitview.BenchTiming type keys and wait
@@ -163,6 +195,7 @@ local ctx = {}
 function ctx.keys(keys)
   local t0 = vim.uv.hrtime()
   select_finish, redraws = 0, {}
+  local stop_watching = watch_blocking()
   -- Not remapped, so that a mapping can only come from the plugin, and typed,
   -- as if from the keyboard.
   vim.api.nvim_feedkeys(vim.keycode(keys), 'nt', false)
@@ -173,6 +206,7 @@ function ctx.keys(keys)
   return {
     shown = select_finish > 0 and since(shown_at()) or nil,
     full = since(done),
+    block = stop_watching(),
   }
 end
 

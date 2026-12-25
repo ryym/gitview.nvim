@@ -124,14 +124,19 @@ local function worktree_change(path, old, new)
   end
 end
 
+--- @param t gitview.BenchTiming
+--- @return table<string, number>
+local function selection_metrics(t)
+  return { shown_ms = t.shown, full_ms = t.full, block_ms = t.block }
+end
+
 --- Select a file of the uncommitted changes.
 --- @param path string
 --- @return fun(ctx: gitview.BenchContext): table<string, number>
 local function select_file(path)
   return function(ctx)
     ctx.focus('files')
-    local t = ctx.select(path)
-    return { shown_ms = t.shown, full_ms = t.full }
+    return selection_metrics(ctx.select(path))
   end
 end
 
@@ -141,8 +146,7 @@ end
 local function select_commit(subject)
   return function(ctx)
     ctx.focus('commits')
-    local t = ctx.select(subject)
-    return { shown_ms = t.shown, full_ms = t.full }
+    return selection_metrics(ctx.select(subject))
   end
 end
 
@@ -217,7 +221,9 @@ M.list = {
       for _ = 1, 20 do
         page = page + ctx.keys('<C-f>').full
       end
-      return { shown_ms = t.shown, full_ms = t.full, move_ms = move / 50, page_ms = page / 20 }
+      local metrics = selection_metrics(t)
+      metrics.move_ms, metrics.page_ms = move / 50, page / 20
+      return metrics
     end,
   },
   {
@@ -307,8 +313,7 @@ M.list = {
     measure = function(ctx)
       ctx.focus('files')
       ctx.select('huge.lua')
-      local t = ctx.select('small.lua')
-      return { shown_ms = t.shown, full_ms = t.full }
+      return selection_metrics(ctx.select('small.lua'))
     end,
   },
   {
