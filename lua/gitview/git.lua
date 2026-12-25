@@ -256,75 +256,49 @@ function M.batch_show(specs, cwd)
   return M.parse_batch(res.stdout)
 end
 
---- Parse `git diff --name-status -z`.
+--- Parse `git diff --raw --numstat -z`, or `--raw -z` alone, which leaves
+--- `binary` false throughout.
 ---
---- Records are NUL-separated: `M<NUL>path` for ordinary changes and
---- `R100<NUL>old<NUL>new` for renames and copies, where the number is a
---- similarity score.
+--- Fields are NUL-separated. The raw records come first, each the metadata
+--- `:<mode> <mode> <sha> <sha> <status>` and then a path, or the old and new
+--- paths of a rename or a copy, whose status carries a similarity score. The
+--- numstat records follow, `added<TAB>deleted<TAB>path`, with `-` for both
+--- counts of a binary file. A rename leaves that path empty, and its old and new
+--- paths follow as fields.
 ---
 --- @param out string
 --- @return gitview.Change[]
-function M.parse_name_status(out)
-  local fields = vim.split(out, '\0', { plain = true })
+function M.parse_changes(out)
+  local fields = vim.split(out, '\0', { plain = true, trimempty = true })
   local changes = {}
   local i = 1
-  while i <= #fields do
-    local status = fields[i]
-    if status == '' then
-      break
-    end
-    local letter = status:sub(1, 1)
-    if letter == 'R' or letter == 'C' then
-      changes[#changes + 1] = {
-        status = letter,
-        old_path = fields[i + 1],
-        path = fields[i + 2],
-        binary = false,
-      }
-      i = i + 3
-    else
-      changes[#changes + 1] = {
-        status = letter,
-        old_path = fields[i + 1],
-        path = fields[i + 1],
-        binary = false,
-      }
+  while fields[i] and vim.startswith(fields[i], ':') do
+    local letter = assert(fields[i]:match(' (%a)%d*$'))
+    local renamed = letter == 'R' or letter == 'C'
+    changes[#changes + 1] = {
+      status = letter,
+      old_path = fields[i + 1],
+      path = fields[i + (renamed and 2 or 1)],
+      binary = false,
+    }
+    i = i + (renamed and 3 or 2)
+  end
+  local binary = {}
+  while fields[i] do
+    local added, path = fields[i]:match('^([^\t]*)\t[^\t]*\t(.*)$')
+    if path == '' then
+      path = fields[i + 2]
       i = i + 2
     end
-  end
-  return changes
-end
-
---- Parse `git diff --numstat -z` and return the paths git considers binary.
----
---- Each record is `added<TAB>deleted<TAB>path`, with `-` for both counts when
---- the file is binary. Renames leave the path field empty and follow it with
---- the old and new paths as separate records.
----
---- @param out string
---- @return table<string, true>
-function M.parse_binary(out)
-  local fields = vim.split(out, '\0', { plain = true })
-  local binary = {}
-  local i = 1
-  while i <= #fields do
-    local rec = fields[i]
-    if rec == '' then
-      break
-    end
-    local added, _, path = rec:match('^([^\t]*)\t([^\t]*)\t(.*)$')
-    if path == '' then
-      -- rename: the real paths are the next two records
-      path = fields[i + 2] or fields[i + 1]
-      i = i + 3
-    else
-      i = i + 1
-    end
-    if added == '-' and path then
+    if added == '-' then
       binary[path] = true
     end
+    i = i + 1
   end
-  return binary
+  for _, c in ipairs(changes) do
+    c.binary = binary[c.path] or false
+  end
+  return changes
 end
 
 --- Split the NUL-separated path list `-z` produces.
@@ -341,9 +315,8 @@ end
 
 --- List a change set, whatever command names it.
 ---
---- `git diff` and `git diff-tree` print the same `--name-status` and
---- `--numstat` records, so both are read by the same parsers and differ only in
---- how the two sides are named.
+--- `git diff` and `git diff-tree` print the same records, so both are read by the
+--- same parser and differ only in how the two sides are named.
 ---
 --- @param prefix string[] the git command, up to but not including the format
 --- @param args string[] what to compare, appended after the format flags
@@ -352,26 +325,22 @@ end
 --- @return gitview.Change[]? changes
 --- @return string? err why the command failed
 local function changes_of(prefix, args, cwd, opts)
-  local function listing(format)
+  local function listing(formats)
     local cmd = vim.list_extend({}, prefix)
-    vim.list_extend(cmd, { format, '-z', '--find-renames' })
+    vim.list_extend(cmd, formats)
+    vim.list_extend(cmd, { '-z', '--find-renames' })
     return M.run(vim.list_extend(cmd, args), cwd, opts)
   end
-  local status = listing('--name-status')
-  if not status.ok then
-    return nil, status.stderr
+  local res = listing({ '--raw', '--numstat' })
+  if not res.ok then
+    -- Counting lines reads the contents, and one that cannot be read should cost
+    -- the binary flags alone.
+    res = listing({ '--raw' })
   end
-  local changes = M.parse_name_status(status.stdout)
-
-  -- A failure here only costs the binary flags, so the listing is still useful.
-  local numstat = listing('--numstat')
-  if numstat.ok then
-    local binary = M.parse_binary(numstat.stdout)
-    for _, c in ipairs(changes) do
-      c.binary = binary[c.path] or false
-    end
+  if not res.ok then
+    return nil, res.stderr
   end
-  return changes
+  return M.parse_changes(res.stdout)
 end
 
 --- @param args string[] what to compare, as passed to `git diff`

@@ -12,12 +12,12 @@ One commit of 60 Lua files, 23,000 rows with the folded ones, in a configured di
 
 | phase                                      | time       |
 | ------------------------------------------ | ---------- |
-| Enumerate changes (2 subprocesses)         | 23 ms      |
+| Enumerate changes (1 subprocess)           | 18 ms      |
 | Read both versions (1 batched subprocess)  | 20 ms      |
 | Read the message and stat (2 subprocesses) | 25 ms      |
 | Line list and scratch buffers              | 17 ms      |
 | Draw                                       | 206 ms     |
-| **total until shown**                      | **315 ms** |
+| **total until shown**                      | **310 ms** |
 | Color the rows on screen, afterwards       | 12 ms      |
 
 A process spawn costs ~3.6 ms, which is why versions are read in one batched subprocess rather
@@ -146,7 +146,7 @@ Watching the log with `tail -f` while moving through the lists shows where a del
 when its step ends, so a step comes after the ones inside it.
 
 ```
-21:51:50.151 git 21.0ms cmd=diff --name-status
+21:51:50.151 git 21.0ms cmd=diff --raw
 21:51:50.175 source 45.5ms
 21:51:50.176 build 1.3ms
 21:51:50.194 detail 17.4ms

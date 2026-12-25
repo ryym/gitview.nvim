@@ -205,8 +205,10 @@ request.
 
 ### `-z` output shapes differ per subcommand
 
-- `git diff --name-status -z` emits `M<NUL>path`, but renames and copies as
-  `R100<NUL>old<NUL>new` — three records, not two.
+- `git diff --raw -z` emits `:<modes and shas> M<NUL>path`, but renames and copies as
+  `:<modes and shas> R100<NUL>old<NUL>new` — three records, not two. `--name-status`
+  takes the place of `--raw` rather than adding to it, and cannot be combined with
+  `--numstat`, while `--raw` can.
 - `git diff --numstat -z` emits `added<TAB>deleted<TAB>path`, with `-` for both
   counts when the file is binary, and leaves the path field _empty_ for a rename,
   following it with the old and new paths as separate records.
