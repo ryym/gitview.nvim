@@ -52,18 +52,24 @@ A scratch buffer never gets `'filetype'`, which would run ftplugins and every `F
 of the user's configuration, language servers included. A language with no parser gets `'syntax'`
 alone. What that costs follows the configuration rather than the file: every `:hi` and `:syn` line
 costs more the more groups are defined, and a syntax file including others searches every
-`'runtimepath'` entry. A commit with eight scss files in a real configuration:
-
-| scratch buffers get                | per buffer | the commit's view |
-| ---------------------------------- | ---------- | ----------------- |
-| `'filetype'`                       | ~40 ms     | 630 ms            |
-| `'syntax'`                         | ~20 ms     | 345 ms            |
-| nothing (`no_highlight_filetypes`) | —          | ~0 ms             |
+`'runtimepath'` entry. For scss in a real configuration, setting `'filetype'` takes ~40 ms and `'syntax'`
+~20 ms.
 
 Loading the syntax file without the ftplugin could color some text differently from the file's own
 buffer: a syntax file may depend on an ftplugin's `'iskeyword'`, and syntax added from a `FileType`
 autocommand is not applied. Comparing `synID()` over every byte of a sample in 13 languages found no
 difference under `--clean`, so this is a possibility rather than a known case.
+
+### Load a syntax file once
+
+Versions of the same filetype take turns in one buffer that has the syntax file loaded, which happens only
+when their colors are collected. A commit of 32 scss files is shown in 169 ms, against 400 ms with a buffer
+loading the file for each version. The colors are complete ~6% later.
+
+- **Some syntax files read the buffer as they load**, such as `sh` for the shebang. Those are found by looking
+  through the file, and are loaded for every version.
+- **Replacing the lines is not enough** to color the new ones right; see
+  [Neovim notes](neovim-notes.md#syntax-state-outlives-the-lines-of-a-hidden-buffer).
 
 ### Keep module state off what `v:lua` converts
 

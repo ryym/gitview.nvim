@@ -58,6 +58,14 @@ Prefer the syntax item's own group name over `synIDtrans()`'s resolved one. Both
 render identically, but extmarks follow `:hi link` chains at draw time, so the
 unresolved name keeps up if the colorscheme changes while the diff is open.
 
+### Syntax state outlives the lines of a hidden buffer
+
+Vim saves the syntax state at some lines, and drops what a change made stale only
+when it draws the buffer. In a buffer no window shows, `synID()` can go on from the
+state of lines since replaced, and color a whole block as the inside of a comment
+that is gone. It takes a jump over a line to hit, a blank one being enough. Defining
+any syntax item drops the saved state, even an empty `:syntax cluster`.
+
 ### `vim.treesitter.language.add()` reports failure as `nil`
 
 Not `false`. A check like `added ~= false` treats every missing parser as

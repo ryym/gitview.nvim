@@ -10,43 +10,109 @@ local M = {}
 -- Treesitter's own default; captures later in the query win ties.
 local TS_PRIORITY = 100
 
---- Whether Tree-sitter can highlight `lang`, and so whether the ghost buffer
---- needs a syntax file at all.
---- @param lang string
---- @return boolean
-function M.has_parser(lang)
-  if lang == '' then
-    return false
-  end
-  -- `language.add` returns `true`, or `nil` plus a message when there is no
-  -- parser; anything other than `true` means the legacy path has to take over.
-  local ok, added = pcall(vim.treesitter.language.add, lang)
-  return ok and added == true
-end
-
 --- Load a whole file version into a scratch buffer so the highlighter sees full
 --- context (multi-line strings, injections, ...) instead of a hunk fragment.
 ---
---- Only the legacy `:syntax` path needs anything set: `vim.treesitter.get_parser()`
---- takes the language explicitly and does not care what the buffer is. Even then
---- the buffer gets 'syntax' rather than 'filetype'. The syntax file is all the
---- legacy path reads, and 'filetype' would also set off ftplugins and every
---- FileType autocommand of the user's, language servers included, for a buffer
---- that lives a moment. See docs/dev/performance.md for what that cost and for how
---- the colors may differ from the file's own.
----
 --- @param lines string[]
 --- @param filetype string `''` leaves the buffer without any highlighting
---- @param lang string? language Tree-sitter would use, when it has a parser
 --- @return integer bufnr
-function M.ghost_buffer(lines, filetype, lang)
+function M.ghost_buffer(lines, filetype)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = 'hide'
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  if filetype ~= '' and not (lang and M.has_parser(lang)) then
-    vim.bo[buf].syntax = filetype
-  end
+  vim.b[buf].gitview_filetype = filetype
   return buf
+end
+
+--- @param script string
+--- @return boolean
+local function reads_buffer(script)
+  for arg in script:gmatch('getline%s*%(%s*([^%)]*)') do
+    -- a 'foldtext', evaluated long after loading
+    if not vim.startswith(arg, 'v:foldstart') then
+      return true
+    end
+  end
+  return script:find('search%a*%s*%(') ~= nil or script:find('nvim_buf_get_lines', 1, true) ~= nil
+end
+
+--- Whether the syntax file of `name`, or one it includes by name, looks at the
+--- text of the buffer it is loaded into, as `sh` does for the shebang.
+--- @param name string
+--- @param seen table<string, true>
+--- @return boolean
+local function depends_on_text(name, seen)
+  if seen[name] then
+    return false
+  end
+  seen[name] = true
+  local base = 'syntax/' .. name
+  for _, pattern in ipairs({ base .. '.vim', base .. '.lua', base .. '/*.vim', base .. '/*.lua' }) do
+    for _, path in ipairs(vim.api.nvim_get_runtime_file(pattern, true)) do
+      local script = table.concat(vim.fn.readfile(path), '\n')
+      if reads_buffer(script) then
+        return true
+      end
+      for included in script:gmatch('syntax/([%w_/-]+)%.vim') do
+        if depends_on_text(included, seen) then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+--- @type table<string, boolean> by filetype
+local shareable = {}
+
+--- @param filetype string
+--- @return boolean
+local function is_shareable(filetype)
+  if shareable[filetype] == nil then
+    local seen = {}
+    shareable[filetype] = not vim.iter(vim.split(filetype, '.', { plain = true })):any(function(name)
+      return depends_on_text(name, seen)
+    end)
+  end
+  return shareable[filetype]
+end
+
+--- @type table<string, integer> by filetype
+local shared_buffers = {}
+
+--- A buffer holding the text of `buf` with its syntax file loaded, valid until
+--- the next call.
+---
+--- It gets 'syntax' rather than 'filetype', which would also run ftplugins and
+--- FileType autocommands. See docs/dev/performance.md.
+--- @param buf integer from `ghost_buffer`
+--- @param filetype string
+--- @return integer bufnr
+local function syntax_buffer(buf, filetype)
+  local target = buf
+  if is_shareable(filetype) then
+    target = shared_buffers[filetype]
+    if not (target and vim.api.nvim_buf_is_valid(target)) then
+      target = vim.api.nvim_create_buf(false, true)
+      vim.bo[target].bufhidden = 'hide'
+      vim.bo[target].undolevels = -1
+      shared_buffers[filetype] = target
+    end
+    vim.api.nvim_buf_set_lines(target, 0, -1, false, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  end
+  -- `:syntax off` takes the syntax away from loaded buffers, and `:syntax on`
+  -- does not bring it back to one without a 'filetype'.
+  if vim.b[target].current_syntax == nil then
+    vim.bo[target].syntax = filetype
+  elseif target ~= buf then
+    -- Vim keeps the syntax state of the replaced lines in a buffer no window
+    -- shows. Defining an item is what drops it; an empty cluster adds nothing.
+    vim.api.nvim_buf_call(target, function()
+      vim.cmd('syntax cluster gitviewNone contains=NONE')
+    end)
+  end
+  return target
 end
 
 --- Turn a set of rows into the contiguous `[start, stop)` ranges that the
@@ -217,7 +283,7 @@ end
 --- Collect per-line highlight segments for a buffer, preferring Tree-sitter and
 --- falling back to legacy `:syntax` for languages that have no parser.
 ---
---- @param buf integer
+--- @param buf integer from `ghost_buffer`
 --- @param lang string
 --- @param rows table<integer, true>? 0-based rows of interest; nil means all
 --- @return table<integer, gitview.Seg[]> segments keyed by 0-based row
@@ -226,7 +292,11 @@ function M.collect(buf, lang, rows)
   if ok and parser then
     return collect_treesitter(buf, parser, rows)
   end
-  return collect_syntax(buf, rows)
+  local filetype = vim.b[buf].gitview_filetype
+  if filetype == '' then
+    return {}
+  end
+  return collect_syntax(syntax_buffer(buf, filetype), rows)
 end
 
 return M
