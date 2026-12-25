@@ -149,7 +149,7 @@ comma-separated:
 BENCH_RTP=~/.local/share/nvim/site make bench SCENARIOS=json_lock
 ```
 
-A full run takes about 40 s. The numbers vary by 10% or so between runs on an idle machine, more on battery or
+A full run takes about a minute. The numbers vary by 10% or so between runs on an idle machine, more on battery or
 under load.
 
 ### The timing log
