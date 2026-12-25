@@ -8,6 +8,7 @@ local autosquash = require('gitview.autosquash')
 local commit = require('gitview.commit')
 local config = require('gitview.config')
 local dlib = require('gitview.diff.lines')
+local discard = require('gitview.discard')
 local git = require('gitview.git')
 local index = require('gitview.index')
 local keymap = require('gitview.diff.keymap')
@@ -86,6 +87,8 @@ local M = {}
 ---        `shown_key`, while the diff pane still holds it
 --- @field restoring boolean? whether the next view drawn is the first one of
 ---        what is shown, to be put back where it was last left
+--- @field from_top boolean? whether the next thing shown starts at the top
+---        wherever it was last left
 --- @field positions table<string, gitview.Position> where the diff pane was
 ---        last left on each thing shown, by `position_key`
 --- @field focused gitview.Focused[] the last two things the diff pane showed
@@ -109,6 +112,8 @@ local M = {}
 --- @field config_watcher uv.uv_fs_poll_t? watches the config, where what a
 ---        branch tracks is set; nil when the shared directory could not be
 ---        resolved
+--- @field work_lines string[]? the selected file's working tree contents, for
+---        discarding
 --- @field index_lines string[]? the selected file's index contents, for staging
 ---        part of it; nil whenever the pane shows a notice instead of a diff
 --- @field details table<string, gitview.CommitDetail> commits' messages and
@@ -1676,7 +1681,9 @@ function M.show_selected(s, keep_unchanged, span)
   if keep_unchanged and id and not reads_worktree(s) and vim.deep_equal(id, s.shown) then
     return
   end
-  s.index_lines = nil
+  s.index_lines, s.work_lines = nil, nil
+  local from_top = s.from_top
+  s.from_top = nil
 
   -- Redrawing the same thing keeps the position in it: that is what staging a
   -- hunk does, and being thrown back to the top on every `s` would make working
@@ -1691,7 +1698,7 @@ function M.show_selected(s, keep_unchanged, span)
   if not vim.deep_equal(id, s.shown) then
     save_position(s)
     s.drawn = nil
-    s.restoring = true
+    s.restoring = not from_top
     reset_view(s)
     s.placing = nil
   elseif s.layer ~= 'both' and not s.placing then
@@ -1743,7 +1750,7 @@ function M.show_selected(s, keep_unchanged, span)
   end
   view.note = note_of(s)
   draw_placed(s, view)
-  s.index_lines = src.index_lines
+  s.index_lines, s.work_lines = src.index_lines, src.new_lines
 end
 
 --- Color the rows from the mark to the commits pane's cursor, or none while
@@ -3210,16 +3217,20 @@ function M.open_listed(s, win)
   M.open_file(s, vim.fs.joinpath(s.root, item.path), 1)
 end
 
+--- What each operation does to a file, for messages.
+local DONE = { stage = 'staged', unstage = 'staged', discard = 'discarded' }
+
 --- Refuse to stage from a review, saying why. The files are a range's, which
 --- has no index between its two sides, and the files pane they sit in is where
 --- staging is done otherwise.
 --- @param target gitview.ListTarget?
+--- @param op gitview.RowOp
 --- @return boolean refused
-local function refuses_review(target)
+local function refuses_review(target, op)
   if not (target and target.review) then
     return false
   end
-  util.info('nothing is staged during a review')
+  util.info(('nothing is %s during a review'):format(DONE[op]))
   return true
 end
 
@@ -3261,7 +3272,7 @@ function M.apply_to_selected(s, op)
   if not target then
     return false
   end
-  if wait_for_read(s) or refuses_review(target) then
+  if wait_for_read(s) or refuses_review(target, op) then
     return true
   end
   local action, why
@@ -3301,6 +3312,38 @@ function M.apply_to_selected(s, op)
   return true
 end
 
+--- The files that rows of the files pane stand for, those of a directory being
+--- the ones the list shows under it.
+--- @param s gitview.Session
+--- @param first integer 1-based
+--- @param last integer inclusive
+--- @param op gitview.RowOp
+--- @return gitview.StatusEntry[]? entries nil when refused during a review
+local function entries_at(s, first, last, op)
+  local entries, seen = {}, {}
+  for row = first, last do
+    local t = list.target_at(s.files_buf, row)
+    if refuses_review(t, op) then
+      return nil
+    end
+    local found = {}
+    if t and t.kind == 'file' then
+      found = { s.entries[t.index] }
+    elseif t and t.kind == 'dir' then
+      found = (files_in(s.entries, assert(t.path)))
+    end
+    for _, e in ipairs(found) do
+      -- Tell entries apart by themselves, not by path: `git rm --cached` leaves
+      -- two of one path.
+      if not seen[e] then
+        seen[e] = true
+        entries[#entries + 1] = e
+      end
+    end
+  end
+  return entries
+end
+
 --- Change the index for the files under the rows `first` to `last` of the
 --- files pane, then redraw; see `apply_to_selected`, which a single row is
 --- left to.
@@ -3318,25 +3361,9 @@ function M.apply_to_list_rows(s, op, first, last)
   if first == last then
     return M.apply_to_selected(s, op)
   end
-  local entries, seen = {}, {}
-  for row = first, last do
-    local t = list.target_at(s.files_buf, row)
-    if t and t.review then
-      refuses_review(t)
-      return true
-    end
-    local found = {}
-    if t and t.kind == 'file' then
-      found = { s.entries[t.index] }
-    elseif t and t.kind == 'dir' then
-      found = (files_in(s.entries, assert(t.path)))
-    end
-    for _, e in ipairs(found) do
-      if not seen[e.path] then
-        seen[e.path] = true
-        entries[#entries + 1] = e
-      end
-    end
+  local entries = entries_at(s, first, last, op)
+  if not entries then
+    return true
   end
   if #entries == 0 then
     return false
@@ -3364,8 +3391,63 @@ function M.apply_to_list_rows(s, op, first, last)
   return true
 end
 
---- Say why the rows of an unmerged file cannot be staged or unstaged, if
---- `entry` is one.
+--- Say why nothing can be moved the way `op` asks, if the layer
+--- shown is the one it would move rows into: unstaged alone has nothing staged
+--- to unstage, and staged alone nothing to stage or discard.
+--- @param s gitview.Session
+--- @param op gitview.RowOp
+--- @return boolean refused
+local function refuses_layer(s, op)
+  local shown = op == 'unstage' and 'unstaged' or 'staged'
+  if s.layer ~= shown then
+    return false
+  end
+  util.info(('only %s changes are shown'):format(shown))
+  return true
+end
+
+--- Discard the unstaged changes of the files under the rows `first` to `last` of
+--- the files pane, then redraw.
+--- @param s gitview.Session
+--- @param first integer 1-based
+--- @param last integer inclusive
+--- @return boolean handled false when the rows stand for no file
+function M.discard_list_rows(s, first, last)
+  local entries = entries_at(s, first, last, 'discard')
+  if not entries then
+    return true
+  end
+  if #entries == 0 then
+    return false
+  end
+  if wait_for_read(s) or refuses_layer(s, 'discard') then
+    return true
+  end
+  local name = 'the selection'
+  if first == last then
+    local target = assert(list.target_at(s.files_buf, first))
+    name = target.kind == 'dir' and list.dir_label(assert(target.path)) or entries[1].path
+  end
+  local wanted, why = discard.targets(entries, name, s.root)
+  if not wanted then
+    util.info(why or 'nothing to do')
+    return true
+  end
+  local question = discard.question(wanted)
+  if question and not ask(question) then
+    return true
+  end
+  local err = discard.files(wanted, s.root)
+  if err then
+    util.git_error(err)
+  end
+  s.outdated = true
+  M.refresh(s)
+  return true
+end
+
+--- Say why the rows of an unmerged file cannot be staged, unstaged or
+--- discarded, if `entry` is one.
 ---
 --- Its view shows the working tree, conflict markers and all, and there is no
 --- stage 0 in the index to write rows into: writing one over the merge stages
@@ -3383,19 +3465,70 @@ local function refuses_conflict(entry)
   return true
 end
 
---- Say why nothing in the diff can be moved the way `op` asks, if the layer
---- shown is the one it would move rows into: unstaged alone has nothing staged
---- to unstage, and staged alone nothing to stage.
+--- The file whose rows the diff shows, when `op` can be done to them, saying why
+--- when it cannot.
 --- @param s gitview.Session
---- @param op 'stage'|'unstage'
---- @return boolean refused
-local function refuses_layer(s, op)
-  local shown = op == 'stage' and 'staged' or 'unstaged'
-  if s.layer ~= shown then
-    return false
+--- @param op gitview.RowOp
+--- @return {entry:gitview.StatusEntry, view:gitview.View}? file
+--- @return boolean refused whether a message was given
+local function file_for_rows(s, op)
+  local target = s.selected
+  if refuses_review(target, op) then
+    return nil, true
   end
-  util.info(('only %s changes are shown'):format(shown))
-  return true
+  -- The rows of a file would do here, as they do in its own diff, but the
+  -- contents to write them into are read for one file. Of the views of many
+  -- files, only a directory's sits among the files that can be staged or
+  -- discarded by row.
+  if target and target.kind == 'dir' then
+    local why = "lines can be %s only in a single file's diff; the directory's row in the list takes all of its files"
+    util.info(why:format(DONE[op]))
+    return nil, true
+  end
+  if wait_for_read(s) then
+    return nil, true
+  end
+  local entry = target and target.kind == 'file' and s.entries[target.index] or nil
+  if entry and refuses_conflict(entry) then
+    return nil, true
+  end
+  local view = render.view_of(s.diff_buf)
+  if not entry or not view or not s.index_lines then
+    return nil, false
+  end
+  if refuses_layer(s, op) then
+    return nil, true
+  end
+  return { entry = entry, view = view }, false
+end
+
+--- The rows from `first` to `last` that `op` takes, saying so when there are
+--- none.
+--- @param view gitview.View
+--- @param first integer 1-based
+--- @param last integer inclusive
+--- @param op gitview.RowOp
+--- @return gitview.Line[]? rows
+--- @return integer at the first of them
+local function rows_for(view, first, last, op)
+  local rows = index.selection(view.lines, first, last, op)
+  if #rows == 0 then
+    util.info(('nothing to %s here'):format(op))
+    return nil, first
+  end
+  local at = first
+  while view.lines[at] ~= rows[1] do
+    at = at + 1
+  end
+  return rows, at
+end
+
+--- Go on to what follows a change once it has left a layer shown alone.
+--- @param s gitview.Session
+--- @param view gitview.View
+--- @param at integer a row of the change
+local function place_after(s, view, at)
+  place_next(s, place.after_change, index.hunk_at(view.lines, at) or at)
 end
 
 --- Move some of the selected file's rows across the index, then redraw.
@@ -3411,84 +3544,96 @@ end
 --- @param last integer inclusive
 --- @return boolean handled false when the diff shows nothing to stage
 function M.apply_to_rows(s, op, first, last)
-  local target = s.selected
-  if refuses_review(target) then
-    return true
+  local file, refused = file_for_rows(s, op)
+  if not file then
+    return refused
   end
-  -- The rows of a file would do here, as they do in its own diff, but the index
-  -- contents to write them into are read for one file. Of the views of many
-  -- files, only a directory's sits among the files that can be staged by row.
-  if target and target.kind == 'dir' then
-    util.info("lines can be staged only in a single file's diff; the directory's row in the list takes all of its files")
-    return true
-  end
-  if wait_for_read(s) then
-    return true
-  end
-  local entry = target and target.kind == 'file' and s.entries[target.index] or nil
-  if entry and refuses_conflict(entry) then
-    return true
-  end
-  local view = render.view_of(s.diff_buf)
-  if not entry or not view or not s.index_lines then
-    return false
-  end
-  if refuses_layer(s, op) then
-    return true
-  end
-  -- Ignoring whitespace folds a line that differs only in whitespace into a
-  -- context row, whose text is read from the index. Writing the shown rows back
-  -- would then leave that line at its index version while the working tree kept
-  -- the other, and the view — still ignoring whitespace — would go on showing
-  -- nothing unstaged. Whole-file `s` is unaffected: it is `git add`, and reads no
-  -- rows.
+  -- Refuse while whitespace is ignored: a line differing only in whitespace is
+  -- drawn as unchanged, so it would be left unstaged with nothing on screen to
+  -- say so.
   if s.ignore_whitespace then
     util.warn('whitespace is being ignored; stage the whole file, or stop ignoring it')
     return true
   end
-  local rows = index.selection(view.lines, first, last, op)
-  if #rows == 0 then
-    util.info(('nothing to %s here'):format(op))
+  local rows, at = rows_for(file.view, first, last, op)
+  if not rows then
     return true
   end
-  local err = index.write(op, entry, index.apply(s.index_lines, rows), s.root)
+  local err = index.write(op, file.entry, index.apply(s.index_lines, rows), s.root)
   if err then
     util.git_error(err)
     return true
   end
-  -- With one layer alone, what was moved leaves the view, and the change it
-  -- was part of with it when it was all of it. The cursor goes on from where
-  -- the change began.
-  if view.layer then
-    local at = first
-    while at <= last and not index.selection(view.lines, at, at, op)[1] do
-      at = at + 1
-    end
-    place_next(s, place.after_change, index.hunk_at(view.lines, at) or at)
+  if file.view.layer then
+    place_after(s, file.view, at)
   end
   s.outdated = true
   M.refresh(s)
   return true
 end
 
---- Move the whole change the diff's cursor is in across the index.
+--- Discard some of the selected file's rows from the working tree, then redraw.
 --- @param s gitview.Session
---- @param op 'stage'|'unstage'
+--- @param first integer 1-based row of the diff buffer
+--- @param last integer inclusive
+--- @return boolean handled false when the diff shows nothing to discard
+function M.discard_rows(s, first, last)
+  local file, refused = file_for_rows(s, 'discard')
+  if not file then
+    return refused
+  end
+  local entry, view = file.entry, file.view
+  local rows, at = rows_for(view, first, last, 'discard')
+  if not rows then
+    return true
+  end
+  local wanted, why = discard.targets({ entry }, entry.path, s.root)
+  if not wanted then
+    util.info(why or 'nothing to do')
+    return true
+  end
+  local shown = { lines = view.lines, work_lines = assert(s.work_lines), index_lines = assert(s.index_lines) }
+  if discard.deletes(entry, shown.work_lines, rows) and not ask(assert(discard.question(wanted))) then
+    return true
+  end
+  local stopped, err = discard.rows(entry, shown, rows, s.root)
+  if stopped then
+    util.warn(stopped)
+    return true
+  end
+  if err then
+    util.git_error(err)
+    return true
+  end
+  if view.layer then
+    place_after(s, view, at)
+  elseif vim.api.nvim_win_is_valid(s.diff_win) then
+    vim.api.nvim_win_set_cursor(s.diff_win, { at, 0 })
+  end
+  -- Start the next file at the top when this one leaves the list. Where it was
+  -- last left may be a change, which the same key pressed again would discard.
+  s.from_top = true
+  s.outdated = true
+  M.refresh(s)
+  return true
+end
+
+--- Stage, unstage or discard the whole change the diff's cursor is in.
+--- @param s gitview.Session
+--- @param op gitview.RowOp
 --- @return boolean handled false when the diff shows nothing to stage
 function M.apply_to_hunk(s, op)
-  local target = s.selected
-  if refuses_review(target) then
-    return true
+  local file, refused = file_for_rows(s, op)
+  if not file then
+    return refused
   end
-  local entry = target and target.kind == 'file' and s.entries[target.index]
-  if entry and (refuses_conflict(entry) or refuses_layer(s, op)) then
-    return true
-  end
-  local view = render.view_of(s.diff_buf)
-  local first, last = index.hunk_at(view and view.lines or {}, vim.fn.line('.'))
+  local first, last = index.hunk_at(file.view.lines, vim.fn.line('.'))
   if not first then
     util.info('not inside a change')
     return true
+  end
+  if op == 'discard' then
+    return M.discard_rows(s, first, last)
   end
   return M.apply_to_rows(s, op, first, last)
 end

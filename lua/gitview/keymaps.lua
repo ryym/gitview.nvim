@@ -65,6 +65,7 @@ local PANES = {
     -- explicitly.
     { 's', actions.stage, 'stage the files or directories selected', modes = NX },
     { 'u', actions.unstage, 'unstage the files or directories selected', modes = NX },
+    { 'dd', actions.discard, 'discard the unstaged changes of the files or directories selected', modes = NX },
     { 'A', actions.autosquash, 'nothing to autosquash here', modes = NX },
     -- As in the diff, so that a list laid out as a tree can be gone through
     -- file by file, and the files still to be read found from the list.
@@ -134,6 +135,8 @@ local PANES = {
     { 'u', actions.unstage, 'unstage the selected lines', modes = NX },
     { 'S', actions.stage_hunk, 'stage this hunk' },
     { 'U', actions.unstage_hunk, 'unstage this hunk' },
+    { 'dd', actions.discard, 'discard the unstaged lines selected', modes = NX },
+    { 'dh', actions.discard_hunk, 'discard the unstaged lines of this hunk' },
     { 'A', actions.autosquash, 'nothing to autosquash here', modes = NX },
     { 'x', actions.toggle_check, 'check off the files under review selected', modes = NX },
     { ']x', actions.next_unread, 'next file still to be read' },

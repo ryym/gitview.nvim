@@ -342,7 +342,7 @@ function M.unstage()
   return apply('unstage')
 end
 
---- @param op 'stage'|'unstage'
+--- @param op gitview.RowOp
 --- @return boolean
 local function apply_hunk(op)
   local s = at_cursor({ diff = true })
@@ -358,6 +358,27 @@ end
 --- @return boolean
 function M.unstage_hunk()
   return apply_hunk('unstage')
+end
+
+--- Discard the unstaged changes of the files or directories selected or under
+--- the cursor in the files pane, or of the lines selected or under the cursor in
+--- the diff. An untracked file is deleted.
+--- @return boolean
+function M.discard()
+  local s, pane = in_panes({ files = true, diff = true })
+  if not s then
+    return false
+  end
+  local session = require('gitview.ui.session')
+  if pane == 'diff' then
+    return session.discard_rows(s, selected_rows())
+  end
+  return session.discard_list_rows(s, selected_rows())
+end
+
+--- @return boolean
+function M.discard_hunk()
+  return apply_hunk('discard')
 end
 
 --- @param dir 1|-1

@@ -1,12 +1,7 @@
 --- Finding a row of one view again in a view drawn after it.
 ---
---- A view is drawn into the same buffer over and over, and redrawing the same
---- file keeps the cursor on the row it was on. That is right for as long as the
---- rows stay in place, which is true of both layers shown at once: staging moves
---- a change from one layer to the other without adding or removing a row. A
---- layer shown alone loses rows to staging, and switching layers rebuilds every
---- row, so there the line has to be found again by what it is rather than where
---- it was.
+--- Redrawing keeps the cursor on its row, which is another line once rows have
+--- been added or removed above it.
 local dlib = require('gitview.diff.lines')
 
 local M = {}
@@ -270,8 +265,8 @@ function M.follow(view, a)
   end, a.pos)
 end
 
---- Where to go once the change at `a` has been staged or unstaged from a layer
---- shown alone, which takes the rows staged out of the view: to what is left of
+--- Where to go once the change at `a` has been staged, unstaged or discarded
+--- from a layer shown alone, which takes its rows out of the view: to what is left of
 --- the change, or else to the next change in the file. Past the file's last
 --- change, the next file's header stops the cursor rather than taking it into
 --- that file's changes, where a key pressed again would act on them unseen.
@@ -279,7 +274,8 @@ end
 --- nil when nothing follows, and the cursor is best left where it was: what it
 --- lands on then is no change, so pressing the key again does nothing.
 --- @param view gitview.View
---- @param a gitview.Anchor the first row of the change, from a view of the same layer
+--- @param a gitview.Anchor the first row of the change, from a view of the same
+---        layer; a discard renumbers the lines after it
 --- @return integer?
 function M.after_change(view, a)
   local file = file_index(view, a.path)

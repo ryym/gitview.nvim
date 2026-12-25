@@ -1,4 +1,5 @@
---- Writing part of a file's changes into the git index.
+--- Writing part of a file's changes into the git index, and choosing the rows
+--- to stage, unstage or discard.
 ---
 --- No patch is produced anywhere here. The rest of the plugin never generates
 --- unified diff text: it reads blobs into line arrays and hands them to
@@ -15,18 +16,17 @@ local M = {}
 local DEFAULT_MODE = '100644'
 local EXEC_MODE = '100755'
 
---- Which layers of a mixed view each operation moves.
----
---- Every changed row says which layer it belongs to, and that is the whole test.
---- An `index` row is a line the index has and neither HEAD nor the working tree
---- does, so it is a staged addition and an unstaged deletion at once; either
---- direction takes it out of the index, which is why it belongs to both.
+--- @alias gitview.RowOp 'stage'|'unstage'|'discard'
+
+--- Which layers of a mixed view each operation takes. An `index` row is a staged
+--- addition and an unstaged deletion at once, so every operation takes it.
 local MOVES = {
   stage = { unstaged = true, index = true },
   unstage = { staged = true, index = true },
+  discard = { unstaged = true, index = true },
 }
 
---- The rows of a stage or unstage, out of the rows on display.
+--- The rows of a stage, unstage or discard, out of the rows on display.
 ---
 --- Rows come back in display order, which is what keeps several insertions at
 --- one index position in the order they are read on screen.
@@ -34,7 +34,7 @@ local MOVES = {
 --- @param lines gitview.Line[] the view's rows
 --- @param first integer 1-based row
 --- @param last integer 1-based row, inclusive
---- @param op 'stage'|'unstage'
+--- @param op gitview.RowOp
 --- @return gitview.Line[]
 function M.selection(lines, first, last, op)
   local moves = MOVES[op]
