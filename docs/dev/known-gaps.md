@@ -64,7 +64,35 @@ _Recorded 2026-12-22_
   deleted by hand.
 - Fixing it means copying git's scissors line, which depends on `core.commentChar`.
 
-## Rows inside a long block can be miscolored without a parser
+## Syntax colors come after the text
+
+Only the rows on screen are colored, once they are drawn; see
+[performance.md](performance.md#color-only-the-rows-on-screen). Each entry below names a remedy left out
+to keep that simple, until it proves to be needed.
+
+### Colors flicker as rows appear
+
+_Recorded 2026-12-25_
+
+- **On a redraw**, such as staging a hunk: color the first screen before showing it. A file too large to
+  parse quickly would have to be left out, or its text would wait for the parse.
+- **On scrolling**: color a screen more above and below as well, passing over closed folds.
+
+### A huge file blocks Neovim while it is parsed
+
+_Recorded 2026-12-25_
+
+- Two versions of 50,000 lines of Lua take ~0.6 s, after the text is shown.
+- Neovim can parse asynchronously, which might avoid it. This has not been tried.
+
+### Scratch buffers stay as long as the view
+
+_Recorded 2026-12-25_
+
+- Every version in the view is kept whole, with its syntax tree once parsed, until another view is drawn.
+- If memory becomes a problem, those of files long off the screen could be freed and made again.
+
+### Rows inside a long block can be miscolored without a parser
 
 _Recorded 2026-12-25_
 
