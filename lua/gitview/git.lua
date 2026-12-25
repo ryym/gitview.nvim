@@ -13,7 +13,7 @@ local M = {}
 --- diff would show a phantom line.
 --- @param text string
 --- @return string[]
-local function blob_lines(text)
+function M.blob_lines(text)
   if text == '' then
     return {}
   end
@@ -210,7 +210,7 @@ function M.parse_batch(out)
     local size = header:match('^%x+ %w+ (%d+)$')
     if size then
       local body = out:sub(nl + 1, nl + tonumber(size))
-      results[#results + 1] = blob_lines(body)
+      results[#results + 1] = M.blob_lines(body)
       pos = nl + 1 + tonumber(size) + 1 -- content, then its trailing newline
     else
       -- `<spec> missing`, or anything else we cannot make sense of
