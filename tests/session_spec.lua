@@ -230,6 +230,32 @@ test('session: the index watcher is given up with the tab page', function()
   eq(nil, closed.watcher)
 end)
 
+test('session: opening reads the log and the refs once', function()
+  local git = require('gitview.git')
+  local log, upstream = git.log, git.upstream
+  local calls = { log = 0, upstream = 0 }
+  git.log = function(...)
+    calls.log = calls.log + 1
+    return log(...)
+  end
+  git.upstream = function(...)
+    calls.upstream = calls.upstream + 1
+    return upstream(...)
+  end
+  local ok, err = pcall(with_session, function(repo)
+    base(repo)
+    repo.git('branch', 'up')
+    repo.git('branch', '-q', '--set-upstream-to', 'up')
+  end, function(s)
+    assert(s.upstream)
+    eq(nil, vim.uv.fs_stat(vim.fs.joinpath(s.common_dir, 'packed-refs')))
+    vim.wait(200)
+    eq({ log = 1, upstream = 1 }, calls)
+  end)
+  git.log, git.upstream = log, upstream
+  assert(ok, err)
+end)
+
 -- A refresh that fails would otherwise say so on every trigger, which is noise
 -- rather than news: the next trigger will come along regardless.
 test('session: only a manual refresh reports a git failure', function()
@@ -866,6 +892,23 @@ test('session: staging an untracked file adds it to the index', function()
     eq('A', s.entries[2].index_status)
     eq(' ', s.entries[2].worktree_status)
     eq('loose.txt\n', repo.git('diff', '--cached', '--name-only'))
+  end)
+end)
+
+test('session: only an index written by someone else is read again', function()
+  with_session(base, function(s, repo)
+    vim.wait(100) -- for the watcher to have seen the index as it is
+    session.select(s, 1)
+    press(s, 's')
+    local reads = s.reads
+    eq(false, vim.wait(1500, function()
+      return s.reads > reads
+    end), 'what the session wrote was read twice')
+    repo.git('add', 'loose.txt')
+    assert(vim.wait(5000, function()
+      return s.reads > reads
+    end), 'the write was not noticed')
+    settle(s)
   end)
 end)
 
