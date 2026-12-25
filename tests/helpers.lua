@@ -95,4 +95,35 @@ function M.with_non_repo(fn)
   end
 end
 
+--- Redraw, and wait for what is on screen to get its syntax colors.
+function M.redraw_colored()
+  vim.cmd.redraw()
+  local done = false
+  vim.defer_fn(function()
+    done = true
+  end, 5)
+  assert(vim.wait(1000, function()
+    return done
+  end))
+end
+
+--- Color every row of a diff buffer, by showing it whole and without folds.
+--- @param buf integer
+function M.color_all(buf)
+  local lines = vim.o.lines
+  local height = vim.api.nvim_buf_line_count(buf)
+  vim.o.lines = math.max(lines, height + 5)
+  local win = vim.api.nvim_open_win(buf, false, {
+    relative = 'editor',
+    width = 60,
+    height = height,
+    row = 0,
+    col = 0,
+  })
+  vim.wo[win].foldenable = false
+  M.redraw_colored()
+  vim.api.nvim_win_close(win, true)
+  vim.o.lines = lines
+end
+
 return M

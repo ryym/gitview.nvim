@@ -68,9 +68,9 @@ function M.build(sources, rev, context, diff_opts)
       files[#files + 1] = {
         path = src.path,
         label = src.label,
-        old_buf = hl.ghost_buffer(src.old_lines, ft),
-        new_buf = hl.ghost_buffer(src.new_lines, ft),
-        index_buf = src.index_lines and hl.ghost_buffer(src.index_lines, ft),
+        old_buf = hl.ghost_buffer(src.old_lines, ft, 'old'),
+        new_buf = hl.ghost_buffer(src.new_lines, ft, 'new'),
+        index_buf = src.index_lines and hl.ghost_buffer(src.index_lines, ft, 'index'),
         ft = src.ft,
         lang = lang,
         row = offset,
@@ -222,9 +222,8 @@ function M.prepend(view, header)
   view.header_rows = #header
 end
 
---- Free the ghost buffers. They exist only to be read by `highlight.collect`, and
---- a view handed to `render.draw` is freed by it once its syntax has been
---- replayed onto the diff buffer, which may be some time after the draw.
+--- Free the ghost buffers. A view handed to `render.draw` is freed by it once
+--- the diff buffer shows something else.
 ---
 --- The handles are cleared as well, so that a later attempt to read a version
 --- fails outright rather than addressing some unrelated buffer.
@@ -232,10 +231,10 @@ end
 function M.dispose(view)
   for _, f in ipairs(view.files) do
     for _, key in ipairs({ 'old_buf', 'new_buf', 'index_buf' }) do
-      if f[key] then
+      if f[key] and vim.api.nvim_buf_is_valid(f[key]) then
         vim.api.nvim_buf_delete(f[key], { force = true })
-        f[key] = nil
       end
+      f[key] = nil
     end
   end
 end

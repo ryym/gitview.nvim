@@ -142,16 +142,15 @@ function M.configure_window_options(win, options)
   end
 end
 
---- A scratch buffer that forgets itself: when it is wiped out, whatever `states`
---- held for it is dropped, so a module's per-buffer table cannot outlive its
---- buffers.
+--- A scratch buffer that calls `forget` when it is wiped out, for dropping what
+--- a module holds for it.
 ---
 --- It is given no filetype, which is left to whoever shows it: `FileType` runs
 --- in a window showing the buffer, if there is one in the tab page, and an
 --- ftplugin setting window options sets them there.
---- @param states table<integer, any>
+--- @param forget fun(buf: integer)
 --- @return integer bufnr
-function M.scratch_buffer(states)
+function M.scratch_buffer(forget)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = 'nofile'
   vim.bo[buf].swapfile = false
@@ -160,7 +159,7 @@ function M.scratch_buffer(states)
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
     callback = function()
-      states[buf] = nil
+      forget(buf)
     end,
   })
   return buf

@@ -15,12 +15,14 @@ local TS_PRIORITY = 100
 ---
 --- @param lines string[]
 --- @param filetype string `''` leaves the buffer without any highlighting
+--- @param version string? which version of its file it holds, such as `old`
 --- @return integer bufnr
-function M.ghost_buffer(lines, filetype)
+function M.ghost_buffer(lines, filetype, version)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = 'hide'
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.b[buf].gitview_filetype = filetype
+  vim.b[buf].gitview_version = version
   return buf
 end
 
@@ -78,7 +80,7 @@ local function is_shareable(filetype)
   return shareable[filetype]
 end
 
---- @type table<string, integer> by filetype
+--- @type table<string, integer> by filetype and version
 local shared_buffers = {}
 
 --- A buffer holding the text of `buf` with its syntax file loaded, valid until
@@ -90,22 +92,29 @@ local shared_buffers = {}
 --- @param filetype string
 --- @return integer bufnr
 local function syntax_buffer(buf, filetype)
-  local target = buf
+  local target, replaced = buf, false
   if is_shareable(filetype) then
-    target = shared_buffers[filetype]
+    -- Keep the versions of a file in separate buffers, because replacing the text
+    -- drops the syntax state, and rows on screen alternate between versions.
+    local key = filetype .. ':' .. (vim.b[buf].gitview_version or '')
+    target = shared_buffers[key]
     if not (target and vim.api.nvim_buf_is_valid(target)) then
       target = vim.api.nvim_create_buf(false, true)
       vim.bo[target].bufhidden = 'hide'
       vim.bo[target].undolevels = -1
-      shared_buffers[filetype] = target
+      shared_buffers[key] = target
     end
-    vim.api.nvim_buf_set_lines(target, 0, -1, false, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    replaced = vim.b[target].gitview_source ~= buf
+    if replaced then
+      vim.api.nvim_buf_set_lines(target, 0, -1, false, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+      vim.b[target].gitview_source = buf
+    end
   end
   -- `:syntax off` takes the syntax away from loaded buffers, and `:syntax on`
   -- does not bring it back to one without a 'filetype'.
   if vim.b[target].current_syntax == nil then
     vim.bo[target].syntax = filetype
-  elseif target ~= buf then
+  elseif replaced then
     -- Vim keeps the syntax state of the replaced lines in a buffer no window
     -- shows. Defining an item is what drops it; an empty cluster adds nothing.
     vim.api.nvim_buf_call(target, function()

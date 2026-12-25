@@ -257,3 +257,36 @@ test('a ghost buffer with no filetype is left unhighlighted', function()
   eq('', vim.bo[buf].syntax)
   eq({}, hl.collect(buf, ''))
 end)
+
+test('a long comment keeps its color when read a few rows at a time', function()
+  vim.cmd('syntax enable')
+  -- far longer than the lines Vim looks back for scss
+  local lines = { '/*' }
+  for i = 2, 60 do
+    lines[i] = 'color: red;'
+  end
+  lines[61] = '*/'
+  local buf = hl.ghost_buffer(lines, 'scss')
+  local last
+  for row = 0, 59 do
+    last = hl.collect(buf, 'scss', { [row] = true })
+  end
+  assert(last[59][1].hl_group:find('Comment'), vim.inspect(last[59]))
+end)
+
+test('a long comment keeps its color when the rows alternate between versions', function()
+  vim.cmd('syntax enable')
+  local lines = { '/*' }
+  for i = 2, 60 do
+    lines[i] = 'color: red;'
+  end
+  lines[61] = '*/'
+  local old = hl.ghost_buffer(lines, 'scss', 'old')
+  local new = hl.ghost_buffer(lines, 'scss', 'new')
+  for row = 0, 59 do
+    for _, buf in ipairs({ old, new }) do
+      local seg = hl.collect(buf, 'scss', { [row] = true })[row][1]
+      assert(seg.hl_group:find('Comment'), ('row %d: %s'):format(row, seg.hl_group))
+    end
+  end
+end)
