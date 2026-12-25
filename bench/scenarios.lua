@@ -166,6 +166,22 @@ local function many_files(files)
   end
 end
 
+--- @param files integer
+--- @return fun(repo: gitview.TestRepo)
+local function many_scss_files(files)
+  return function(repo)
+    target_commit(repo, 'target', function()
+      for f = 1, files do
+        repo.write(('s%d.scss'):format(f), scss_lines(300, f))
+      end
+      repo.commit('init')
+      for f = 1, files do
+        repo.write(('s%d.scss'):format(f), edit_every(scss_lines(300, f), 10))
+      end
+    end)
+  end
+end
+
 --- @param n integer
 --- @return fun(repo: gitview.TestRepo)
 local function rewrite(n)
@@ -288,18 +304,27 @@ M.list = {
     about = 'a commit of 8 scss files of 300 lines, through legacy syntax',
     lang = 'scss',
     path = 'syntax',
-    setup = function(repo)
-      target_commit(repo, 'target', function()
-        for f = 1, 8 do
-          repo.write(('s%d.scss'):format(f), scss_lines(300, f))
-        end
-        repo.commit('init')
-        for f = 1, 8 do
-          repo.write(('s%d.scss'):format(f), edit_every(scss_lines(300, f), 10))
-        end
-      end)
-    end,
+    setup = many_scss_files(8),
     measure = select_commit('target'),
+  },
+  {
+    name = 'commit_scss_many',
+    about = 'commit_scss with four times the files',
+    lang = 'scss',
+    path = 'syntax',
+    setup = many_scss_files(32),
+    measure = select_commit('target'),
+  },
+  {
+    name = 'file_scss_long',
+    about = 'two lines changed in a scss file of 5000 lines, through legacy syntax',
+    lang = 'scss',
+    path = 'syntax',
+    setup = function(repo)
+      local old = scss_lines(5000, 1)
+      worktree_change('long.scss', old, edit_every(old, 2500))(repo)
+    end,
+    measure = select_file('long.scss'),
   },
   {
     name = 'switch_from_huge',
@@ -348,6 +373,7 @@ M.list = {
 M.scaling = {
   { small = 'file_rewrite_s', large = 'file_rewrite', factor = 4 },
   { small = 'commit_many_files_s', large = 'commit_many_files', factor = 4 },
+  { small = 'commit_scss', large = 'commit_scss_many', factor = 4 },
 }
 
 --- @type table<string, gitview.BenchScenario>
