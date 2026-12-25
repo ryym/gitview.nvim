@@ -150,28 +150,79 @@ test('a capture spanning two requested ranges is not duplicated', function()
   end
 end)
 
-test('has_parser tells the two highlight paths apart', function()
-  eq(true, hl.has_parser('lua'))
-  -- `vim.treesitter.language.add` reports failure as nil, not false
-  eq(false, hl.has_parser('perl'))
-  eq(false, hl.has_parser('nosuchlanguage'))
-  eq(false, hl.has_parser(''))
-end)
-
-test('a ghost buffer loads no syntax when treesitter can highlight it', function()
-  -- It would load a syntax file for nothing.
-  local buf = hl.ghost_buffer({ 'local x = 1' }, 'lua', 'lua')
+test('no syntax file is loaded when treesitter can highlight', function()
+  local buf = hl.ghost_buffer({ 'local x = 1' }, 'lua')
+  assert(hl.collect(buf, 'lua')[0], 'highlights should still be collected')
   eq('', vim.bo[buf].filetype)
   eq('', vim.bo[buf].syntax)
-  assert(hl.collect(buf, 'lua')[0], 'highlights should still be collected')
 end)
 
-test('a ghost buffer sets syntax alone when the legacy path is needed', function()
-  -- 'filetype' would also run ftplugins and FileType autocommands.
-  local buf = hl.ghost_buffer(PERL, 'perl', 'perl')
-  eq('perl', vim.bo[buf].syntax)
-  eq('', vim.bo[buf].filetype)
-  assert(next(hl.collect(buf, 'perl')), 'legacy highlights should still work')
+--- Count how often the syntax file of `ft` is loaded, and whether 'filetype'
+--- is ever set, while `fn` runs.
+--- @param ft string
+--- @param fn fun()
+--- @return integer loads
+--- @return integer filetypes
+local function count_loads(ft, fn)
+  local loads, filetypes = 0, 0
+  local ids = {
+    vim.api.nvim_create_autocmd('Syntax', {
+      pattern = ft,
+      callback = function()
+        loads = loads + 1
+      end,
+    }),
+    vim.api.nvim_create_autocmd('FileType', {
+      callback = function()
+        filetypes = filetypes + 1
+      end,
+    }),
+  }
+  local ok, err = pcall(fn)
+  vim.iter(ids):each(vim.api.nvim_del_autocmd)
+  assert(ok, err)
+  return loads, filetypes
+end
+
+test('a syntax file is loaded once for many versions, without the filetype', function()
+  local loads, filetypes = count_loads('ruby', function()
+    for i = 1, 3 do
+      assert(next(hl.collect(hl.ghost_buffer({ 'def f' .. i, 'end' }, 'ruby'), 'ruby')))
+    end
+  end)
+  eq({ 1, 0 }, { loads, filetypes })
+end)
+
+test('what a version gets does not depend on the versions before it', function()
+  local code, doc = {}, { '"""' }
+  for i = 1, 100 do
+    code[i] = i % 5 == 0 and '' or ('x%d = 1  # comment'):format(i)
+    doc[i + 1] = code[i]
+  end
+  local first = hl.collect(hl.ghost_buffer(code, 'python'), 'python')
+  local inside = hl.collect(hl.ghost_buffer(doc, 'python'), 'python')
+  assert(not vim.deep_equal(first[50], inside[51]), 'the fixture should color them apart')
+  eq(first, hl.collect(hl.ghost_buffer(code, 'python'), 'python'))
+end)
+
+test('a syntax file reading the buffer is loaded for each version', function()
+  -- `sh` takes the dialect from the shebang, and only bash has `declare`.
+  local function declare_group(shebang)
+    local buf = hl.ghost_buffer({ shebang, 'declare -a x' }, 'sh')
+    return groups(hl.collect(buf, 'sh'), 1)[1]
+  end
+  local bash, sh = declare_group('#!/bin/bash'), declare_group('#!/bin/dash')
+  assert(bash ~= sh, 'the shebang should matter: ' .. vim.inspect({ bash, sh }))
+  eq(bash, declare_group('#!/bin/bash'))
+end)
+
+test('legacy highlights come back after :syntax off and on', function()
+  local before = hl.collect(hl.ghost_buffer(PERL, 'perl'), 'perl')
+  vim.cmd('syntax off')
+  local off = hl.collect(hl.ghost_buffer(PERL, 'perl'), 'perl')
+  vim.cmd('syntax on')
+  eq({}, off)
+  eq(before, hl.collect(hl.ghost_buffer(PERL, 'perl'), 'perl'))
 end)
 
 test('a filetype listed in no_highlight_filetypes is not highlighted', function()
@@ -201,7 +252,7 @@ test('a filetype listed in no_highlight_filetypes is not highlighted', function(
 end)
 
 test('a ghost buffer with no filetype is left unhighlighted', function()
-  local buf = hl.ghost_buffer(PERL, '', '')
+  local buf = hl.ghost_buffer(PERL, '')
   eq('', vim.bo[buf].filetype)
   eq('', vim.bo[buf].syntax)
   eq({}, hl.collect(buf, ''))

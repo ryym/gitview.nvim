@@ -55,9 +55,6 @@ function M.build(sources, rev, context, diff_opts)
       table.insert(src.conflicted and left_out.unmarked or left_out.unchanged, src.label)
     else
       -- A filetype left unhighlighted is none at all to the ghost buffers.
-      -- Highlighting a language without a Tree-sitter parser means loading its
-      -- syntax file into each of them, and some are costly enough that a view of
-      -- many such files is slow to open.
       local ft = vim.tbl_contains(config.values.no_highlight_filetypes, src.ft) and '' or src.ft
       local lang = vim.treesitter.language.get_lang(ft) or ft
 
@@ -71,9 +68,9 @@ function M.build(sources, rev, context, diff_opts)
       files[#files + 1] = {
         path = src.path,
         label = src.label,
-        old_buf = hl.ghost_buffer(src.old_lines, ft, lang),
-        new_buf = hl.ghost_buffer(src.new_lines, ft, lang),
-        index_buf = src.index_lines and hl.ghost_buffer(src.index_lines, ft, lang),
+        old_buf = hl.ghost_buffer(src.old_lines, ft),
+        new_buf = hl.ghost_buffer(src.new_lines, ft),
+        index_buf = src.index_lines and hl.ghost_buffer(src.index_lines, ft),
         ft = src.ft,
         lang = lang,
         row = offset,
