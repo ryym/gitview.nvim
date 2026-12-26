@@ -185,6 +185,11 @@ local SNIFF_BYTES = 8000
 --- @param path string absolute path
 --- @return boolean
 function M.looks_binary(path)
+  -- Take a symlink for text, since git stores the path it points to.
+  local stat = vim.uv.fs_lstat(path)
+  if stat and stat.type == 'link' then
+    return false
+  end
   local f = io.open(path, 'rb')
   if not f then
     return false
