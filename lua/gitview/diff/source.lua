@@ -17,6 +17,8 @@ local M = {}
 ---       editor state
 --- @field old_lines string[]
 --- @field new_lines string[]
+--- @field stored gitview.Stored? what `new_lines` was read as, when it was read
+---       from the working tree
 --- @field index_lines string[]? given only for a mixed view; see gitview.diff.mixed
 --- @field conflicted true? an unmerged file, shown as `new_lines` has it rather
 ---       than as a diff; see gitview.diff.conflict
@@ -25,21 +27,6 @@ local M = {}
 ---       has no old side, and a conflicted file only the working tree's.
 --- @field new_rev string? the commit `new_lines` was read from; nil for the
 ---       working tree
-
---- The working tree's version of a file: the file on disk, never a buffer.
----
---- Which files changed is git's answer, and git reads the disk. A buffer can
---- disagree with it either way: it holds unsaved edits, or it predates a write
---- from outside that Neovim has not reloaded yet. Reading one would then show a
---- change git does not list, or hide one it does.
---- @param path string absolute path
---- @return string[]
-function M.working_lines(path)
-  if vim.fn.filereadable(path) == 0 then
-    return {}
-  end
-  return vim.fn.readfile(path)
-end
 
 --- @param path string
 --- @return string filetype
@@ -64,6 +51,8 @@ end
 
 --- @class gitview.Skipped paths left out of a view, by why they were
 --- @field binary string[]
+--- @field unreadable? {path:string, err:string}[] files of the working tree git
+---        could not read
 --- @field conflicts? {path:string, kind:string}[] paths of a merge that
 ---        conflicted and were left as git left them, so that they have no diff
 ---        to show; `kind` as `gitview.Remerge` names it
@@ -93,6 +82,44 @@ local function partition_showable(entries)
   return wanted, skipped
 end
 
+--- Take the files that could not be read out of `sources`, and list them.
+--- @param sources gitview.Source[]
+--- @param root string
+--- @param skipped gitview.Skipped changed in place
+--- @return gitview.Source[] readable
+local function drop_unreadable(sources, root, skipped)
+  local readable, unreadable = {}, {}
+  for _, src in ipairs(sources) do
+    local err = src.stored and src.stored.err
+    if err then
+      unreadable[#unreadable + 1] = { path = vim.fs.relpath(root, src.path) or src.path, err = err }
+    else
+      readable[#readable + 1] = src
+    end
+  end
+  skipped.unreadable = unreadable
+  return readable
+end
+
+--- Read an unmerged file from disk as it is. What git would store is of no use
+--- for one: its lines are there to be edited, and a clean filter can take the
+--- conflict markers away.
+--- @param path string absolute
+--- @return gitview.Stored
+local function read_conflict(path)
+  local stat = vim.uv.fs_stat(path)
+  if not stat or stat.type == 'directory' then
+    return { lines = {} }
+  end
+  local f, err = io.open(path, 'rb')
+  if not f then
+    return { lines = {}, err = err }
+  end
+  local text = f:read('*a') or ''
+  f:close()
+  return { lines = git.blob_lines(text) }
+end
+
 --- Read the two versions of every change in a range: the file as the old side
 --- had it, and as the new side left it.
 ---
@@ -112,6 +139,7 @@ local function range_sources(range, changes, root)
   -- resolve to something else. A root commit adds every file it lists, so the
   -- old side it does not have is never named.
   local specs, old_spec, new_spec = {}, {}, {}
+  local worktree = {}
   for i, c in ipairs(changes) do
     if range.old and c.status ~= 'A' and c.status ~= 'U' then
       specs[#specs + 1] = ('%s:%s'):format(range.old, c.old_path)
@@ -120,30 +148,31 @@ local function range_sources(range, changes, root)
     if range.new and c.status ~= 'D' then
       specs[#specs + 1] = ('%s:%s'):format(range.new, c.path)
       new_spec[i] = #specs
+    elseif c.status ~= 'D' and c.status ~= 'U' then
+      worktree[#worktree + 1] = c.path
     end
   end
-  local blobs = git.batch_show(specs, root)
+  local blobs, stored = git.read(specs, worktree, root)
 
   local sources = {}
   for i, c in ipairs(changes) do
     local path = vim.fs.joinpath(root, c.path)
-    local new_lines
-    if range.new then
-      new_lines = new_spec[i] and blobs[new_spec[i]] or {}
-    else
-      new_lines = c.status == 'D' and {} or M.working_lines(path)
-    end
     local label, name_end = status.change_label(c)
     -- Show an unmerged file as its conflict rather than compared with the old
     -- side, where its markers would pass for lines added.
     local conflicted = c.status == 'U' or nil
+    local file
+    if not range.new then
+      file = conflicted and read_conflict(path) or stored[c.path] or { lines = {} }
+    end
     sources[#sources + 1] = {
       path = path,
       label = label,
       name_end = name_end,
       ft = M.filetype_of(path),
       old_lines = old_spec[i] and blobs[old_spec[i]] or {},
-      new_lines = new_lines,
+      new_lines = file and file.lines or new_spec[i] and blobs[new_spec[i]] or {},
+      stored = file,
       conflicted = conflicted,
       old_rev = not conflicted and range.old or nil,
       new_rev = range.new,
@@ -165,7 +194,7 @@ function M.for_range(range, root, untracked)
     return nil, no_skipped(), { what = 'git diff ' .. (range.new or range.old), stderr = err or '' }
   end
   local wanted, skipped = partition_showable(changes)
-  return range_sources(range, wanted, root), skipped
+  return drop_unreadable(range_sources(range, wanted, root), root, skipped), skipped
 end
 
 --- One change of a range, for a view showing a single file.
@@ -180,79 +209,71 @@ function M.for_range_change(range, change, root)
   return range_sources(range, { change }, root)[1]
 end
 
---- Read the three versions of every entry: HEAD, the index and the working
---- tree. One diff over all three can show what is staged and what is not at the
---- same time, which is why this differs from the two versions a range has.
+--- Read the versions of every entry: HEAD, the index and the working tree. One
+--- diff over all three can show what is staged and what is not at the same time,
+--- which is why this differs from the two versions a range has.
 ---
 --- A version the file does not have is empty: an untracked file has neither of
 --- the first two, a staged deletion has no index version, and a file deleted
 --- from the working tree has no third.
 ---
---- @param entries gitview.StatusEntry[] neither binary nor unmerged; the first
----        have nothing to read, and the second no index version at stage 0
+--- An unmerged entry has the working tree's alone, conflict markers and all. Its
+--- index holds the merge stages and no stage 0, so there is no middle for a
+--- mixed view, and HEAD has nothing to say about how the merge went.
+---
+--- @param entries gitview.StatusEntry[] not binary; those have nothing to read
 --- @param root string repository root
---- @return gitview.Source[]
+--- @return gitview.Source[] sources in the order of `entries`
 local function sources_of(entries, root)
-  -- `:path` is the index's copy of a path. As in `range_sources`, a version that
-  -- does not exist is left out of the request.
+  -- As in `range_sources`, a version that does not exist is left out of the
+  -- request.
   local specs, head_spec, index_spec = {}, {}, {}
+  local worktree = {}
   for i, e in ipairs(entries) do
-    if e.head_path then
+    if e.head_path and not e.conflicted then
       specs[#specs + 1] = 'HEAD:' .. e.head_path
       head_spec[i] = #specs
     end
     if status.in_index(e) then
-      specs[#specs + 1] = ':' .. e.path
+      specs[#specs + 1] = git.index_spec(e.path)
       index_spec[i] = #specs
     end
+    if status.has_unstaged(e) and not status.is_deleted(e) and not e.conflicted then
+      worktree[#worktree + 1] = e.path
+    end
   end
-  local blobs = git.batch_show(specs, root)
+  local blobs, stored = git.read(specs, worktree, root)
 
   local sources = {}
   for i, e in ipairs(entries) do
     local path = vim.fs.joinpath(root, e.path)
     local index_lines = index_spec[i] and blobs[index_spec[i]] or {}
     -- an unchanged working tree is the index, which spares a read
-    local work_lines = index_lines
-    if status.has_unstaged(e) then
-      work_lines = status.is_deleted(e) and {} or M.working_lines(path)
+    local file
+    if e.conflicted then
+      file = read_conflict(path)
+    elseif status.has_unstaged(e) then
+      file = stored[e.path] or { lines = {} }
     end
     local label, name_end = status.label(e)
-    sources[#sources + 1] = {
+    local source = {
       path = path,
       label = label,
       name_end = name_end,
       ft = M.filetype_of(path),
       old_lines = head_spec[i] and blobs[head_spec[i]] or {},
-      index_lines = index_lines,
-      new_lines = work_lines,
-      old_rev = 'HEAD',
+      new_lines = file and file.lines or index_lines,
+      stored = file,
     }
+    if e.conflicted then
+      source.conflicted = true
+    else
+      source.index_lines = index_lines
+      source.old_rev = 'HEAD'
+    end
+    sources[i] = source
   end
   return sources
-end
-
---- An unmerged entry, read from the working tree alone.
----
---- Its index holds the merge stages and no stage 0, so there is no middle for a
---- mixed view, and HEAD has nothing to say about how the merge went. What the
---- working tree holds, conflict markers and all, is what is left to resolve. A
---- path deleted from it, as by a conflict that both sides deleted, is empty.
---- @param entry gitview.StatusEntry
---- @param root string repository root
---- @return gitview.Source
-local function conflict_source(entry, root)
-  local path = vim.fs.joinpath(root, entry.path)
-  local label, name_end = status.label(entry)
-  return {
-    path = path,
-    label = label,
-    name_end = name_end,
-    ft = M.filetype_of(path),
-    old_lines = {},
-    new_lines = M.working_lines(path),
-    conflicted = true,
-  }
 end
 
 --- Every entry's versions, for one view of everything uncommitted: three for
@@ -263,23 +284,8 @@ end
 --- @return gitview.Source[] sources
 --- @return gitview.Skipped skipped
 function M.for_entries(entries, root)
-  local showable, skipped = partition_showable(entries)
-  -- The unmerged ones are read in place, and the slots of the rest filled in
-  -- from the one batch they are read in.
-  local sources, wanted, slots = {}, {}, {}
-  for _, e in ipairs(showable) do
-    if e.conflicted then
-      sources[#sources + 1] = conflict_source(e, root)
-    else
-      wanted[#wanted + 1] = e
-      sources[#sources + 1] = false
-      slots[#wanted] = #sources
-    end
-  end
-  for i, src in ipairs(sources_of(wanted, root)) do
-    sources[slots[i]] = src
-  end
-  return sources, skipped
+  local wanted, skipped = partition_showable(entries)
+  return drop_unreadable(sources_of(wanted, root), root, skipped), skipped
 end
 
 --- One entry's versions, for a view showing a single file. As in `for_entries`,
@@ -290,9 +296,6 @@ end
 function M.for_entry(entry, root)
   if entry.binary then
     return nil
-  end
-  if entry.conflicted then
-    return conflict_source(entry, root)
   end
   return sources_of({ entry }, root)[1]
 end

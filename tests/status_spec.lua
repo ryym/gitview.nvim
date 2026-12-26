@@ -204,3 +204,15 @@ test('status: a real conflict comes back conflicted', function()
     eq(true, entries[1].conflicted)
   end)
 end)
+
+test('status: an untracked symlink to a binary file is no binary file', function()
+  helpers.with_repo(function(repo)
+    repo.write_raw('bin', 'a\0b')
+    vim.uv.fs_symlink('bin', repo.root .. '/link')
+    local binary = {}
+    for _, e in ipairs(assert(status.list(repo.root))) do
+      binary[e.path] = e.binary
+    end
+    eq({ bin = true, link = false }, binary)
+  end)
+end)

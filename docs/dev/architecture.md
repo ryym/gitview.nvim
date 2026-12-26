@@ -57,6 +57,11 @@ rows that reach the screen, right after they do, so the scratch buffers live as 
 view is shown. Tree-sitter and legacy `:syntax` both produce the same thing, and nothing
 downstream knows which ran.
 
+The working tree's version is what `git add` would store for the file, not the bytes on disk.
+Line endings and clean filters are then git's to apply, and all versions compare alike. `git.read`
+gets it by adding the files to a throwaway index and object database. An unmerged file is the
+exception, read as it is on disk.
+
 Three shapes of view replace step 2:
 
 - **Two versions**, for anything committed. Everything downstream takes a range, an old
@@ -155,8 +160,8 @@ staged, whatever asks, until it ends:
   its own cursor, mark and what it looks into while the other is shown, and what is selected always
   belongs to the list shown.
 - **A check records what was read, not that something was.** A file that changed is told apart by a
-  hash of what the view showed. Nothing is skipped by modification time, since a change missed would
-  leave unread content marked as read.
+  hash of what the view showed. Whether a file changed is left to git, as a change missed would leave
+  unread content marked as read.
 - **A range ending at the working tree is read against a copy of the index** with the untracked files
   added, so that git treats them as any other file. The real index is never written for it.
 - **An unmerged file in a range ending at the working tree is its conflict**, as a rebase during a

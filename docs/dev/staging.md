@@ -39,10 +39,16 @@ Positions are read off the rows rather than walked, so rows at the same position
 shift each other and a selection applies in any order. Only the order of insertions at
 one position matters, which is display order.
 
+## Contents are written as they are
+
+The rows hold each version as git stores it, the working tree's included, so the blob is written with
+no filter. `git hash-object --path` would convert the contents a second time. It would also drop the
+CRLF line endings `git add` keeps in a file that has them in the index, as it does not look there.
+
 ## When rows must not be written
 
-Writing rows back is only safe while they state the file faithfully. Two cases fail that,
-and for both the row-level keys refuse while whole-file `s` still works, since it reads no
+Writing rows back is only safe while they state the file faithfully. Three cases fail that,
+and for each the row-level keys refuse while whole-file `s` still works, since it reads no
 rows.
 
 ### Merge conflicts
@@ -69,6 +75,12 @@ MM f.txt
 Whole-file `s` is allowed: `git add` on an unmerged path is how git itself is told that the
 working tree holds the answer.
 
+### Symlinks
+
+git stores the path a symlink points to, with no newline after it. Contents written from rows end with
+one, which would leave the link broken, and part of a path means nothing either. So rows are refused
+when the index or the working tree has a symlink.
+
 ### Ignoring whitespace
 
 A line folded away by ignoring whitespace is drawn as context, and a mixed view reads context
@@ -89,10 +101,6 @@ would lift this. They do not correspond row for row, so it is not a small change
 - **The final newline.** Contents are written with one, so a file with no trailing newline gains
   one when part of it is staged. Fixing it means carrying whether each version ended with a
   newline along with its lines.
-- **Modes other than a regular file.** An entry's mode comes from the index, or from the working
-  tree's execute bit when there is no entry. A symlink or a submodule already in the index keeps
-  its mode, but an untracked one would be staged as a regular file. Staging part of either is
-  meaningless, so they belong with the cases that are listed and refused.
 - **`assume-unchanged` and `skip-worktree`.** Whether `--cacheinfo` preserves these bits has not
   been measured. It matters for sparse checkouts.
 - **`git add -N`.** `--cacheinfo` turns such an entry into an ordinary addition, which is probably

@@ -5,22 +5,21 @@
 --- a deletion, and only for as long as the review lasts. It records what was
 --- read rather than that something was, so that a file changed afterwards is
 --- told apart from one still as it was read.
-local source = require('gitview.diff.source')
-
 local M = {}
 
 --- @class gitview.Check a file checked off as read
---- @field hash string? what was read, as `hash_lines` or `hash_file` give it;
----        nil in a range between commits, which cannot change
+--- @field hash string? what was read, as `hash_of` gives it; nil in a range
+---        between commits, which cannot change
 --- @field now string? what the file was last seen to be, the same way
---- @field binary boolean? read as bytes rather than lines
 
 --- @alias gitview.CheckState 'checked'
 ---| 'changed' checked, and different now from what was read
 ---| nil not checked
 
---- What a deleted file is recorded as, which no hash can be mistaken for.
+--- What a file with no contents to go by is recorded as, which no hash can be
+--- mistaken for.
 M.DELETED = 'deleted'
+M.UNREADABLE = 'unreadable'
 
 --- @param checks table<string, gitview.Check>
 --- @param path string
@@ -64,52 +63,26 @@ end
 --- checked again, as what it is now.
 --- @param checks table<string, gitview.Check> changed in place
 --- @param paths string[]
---- @param read? table<string, {hash:string, binary:boolean?}> what each path
----        was read as; nil in a range between commits
+--- @param read? table<string, string> the hash each path was read as; nil in a
+---        range between commits
 --- @return boolean checked whether they were checked rather than taken off
 function M.toggle(checks, paths, read)
   local checking = M.would_check(checks, paths)
   for _, path in ipairs(paths) do
-    local r = read and read[path]
-    checks[path] = checking and { hash = r and r.hash, now = r and r.hash, binary = r and r.binary }
-      or nil
+    local hash = read and read[path]
+    checks[path] = checking and { hash = hash, now = hash } or nil
   end
   return checking
 end
 
---- What a version of a file comes to, read as lines.
----
---- Lines rather than bytes, since lines are what a view is built from and what
---- was read is what a check records. A final newline is not told apart from
---- none, as the view cannot show the difference either.
---- @param lines string[]
---- @return string
-function M.hash_lines(lines)
-  return vim.fn.sha256(table.concat(lines, '\n'))
+--- What a file in the working tree is recorded as.
+--- @param file gitview.Stored
+--- @return string hash
+function M.hash_of(file)
+  return file.err and M.UNREADABLE or file.sha or M.DELETED
 end
 
---- What a file in the working tree comes to now: read as a view of it would
---- read it, or as bytes for a binary file, which a view has no lines of.
---- @param path string absolute
---- @param binary boolean?
---- @return string
-function M.hash_file(path, binary)
-  if vim.fn.filereadable(path) == 0 then
-    return M.DELETED
-  end
-  if not binary then
-    return M.hash_lines(source.working_lines(path))
-  end
-  local f = io.open(path, 'rb')
-  if not f then
-    return M.DELETED
-  end
-  local bytes = f:read('a')
-  f:close()
-  return vim.fn.sha256(bytes)
-end
-
---- Note what a checked file is now, as `hash_lines` or `hash_file` gives it.
+--- Note what a checked file is now, as `hash_of` gives it.
 --- @param checks table<string, gitview.Check>
 --- @param path string
 --- @param hash string

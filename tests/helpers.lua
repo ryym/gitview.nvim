@@ -13,6 +13,8 @@ local M = {}
 --- @field root string absolute path
 --- @field git fun(...: string): string run a git command, erroring on failure
 --- @field write fun(path: string, lines: string[]) create or overwrite a file
+--- @field write_raw fun(path: string, text: string)
+--- @field read fun(path: string): string
 --- @field commit fun(msg: string) stage everything and commit it
 
 --- Run `fn` against a fresh repository, then remove it.
@@ -54,6 +56,19 @@ function M.with_repo(fn)
     local full = root .. '/' .. path
     vim.fn.mkdir(vim.fs.dirname(full), 'p')
     vim.fn.writefile(lines, full)
+  end
+
+  function repo.write_raw(path, text)
+    local f = assert(io.open(root .. '/' .. path, 'wb'))
+    f:write(text)
+    f:close()
+  end
+
+  function repo.read(path)
+    local f = assert(io.open(root .. '/' .. path, 'rb'))
+    local text = f:read('*a')
+    f:close()
+    return text
   end
 
   function repo.commit(msg)

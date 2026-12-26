@@ -129,11 +129,47 @@ end
 --- @param repo gitview.TestRepo
 --- @param path string
 --- @param op 'stage'|'unstage'
+--- @return string? why
 local function apply_all(repo, path, op)
   local rows, entry, src = view_rows(repo, path)
   local picked = index.selection(rows, 1, #rows, op)
-  return index.write(op, entry, index.apply(src.index_lines, picked), repo.root)
+  local why, err = index.write(op, entry, index.apply(src.index_lines, picked), repo.root)
+  eq(nil, err)
+  return why
 end
+
+test('staging one line of a CRLF file changes that line alone', function()
+  for _, autocrlf in ipairs({ 'false', 'true', 'input' }) do
+    helpers.with_repo(function(repo)
+      repo.git('config', 'core.autocrlf', 'false')
+      repo.write_raw('f.txt', 'a\r\nb\r\nc\r\n')
+      repo.commit('init')
+      repo.git('config', 'core.autocrlf', autocrlf)
+      repo.write_raw('f.txt', 'a\r\nB\r\nc\r\n')
+      local rows = view_rows(repo, 'f.txt')
+      eq(2, #index.selection(rows, 1, #rows, 'stage'))
+
+      eq(nil, apply_all(repo, 'f.txt', 'stage'))
+      eq('M  f.txt\n', repo.git('status', '--short'))
+      eq('1\t1\tf.txt\n', repo.git('diff', '--cached', '--numstat'))
+      eq(nil, apply_all(repo, 'f.txt', 'unstage'))
+      eq('', repo.git('diff', '--cached'))
+    end)
+  end
+end)
+
+test('staging a line of a filtered file writes what the filter gives, once', function()
+  helpers.with_repo(function(repo)
+    repo.git('config', 'filter.x.clean', 'sed s/^/x/')
+    repo.write('.gitattributes', { 'f.txt filter=x' })
+    repo.write('f.txt', { 'a' })
+    repo.commit('init')
+    repo.write('f.txt', { 'a', 'b' })
+    eq(nil, apply_all(repo, 'f.txt', 'stage'))
+    eq('xa\nxb\n', repo.git('show', ':f.txt'))
+    eq('', repo.git('diff'))
+  end)
+end)
 
 test('staging every unstaged row leaves nothing unstaged', function()
   helpers.with_repo(function(repo)
@@ -178,7 +214,7 @@ test('staging one row at a time converges on a clean working tree', function()
       if #picked == 0 then
         break
       end
-      eq(nil, index.write('stage', entry, index.apply(src.index_lines, { picked[1] }), repo.root))
+      eq({}, { index.write('stage', entry, index.apply(src.index_lines, { picked[1] }), repo.root) })
     end
 
     eq('', repo.git('diff'))
@@ -195,7 +231,7 @@ test('staging part of an untracked file creates the index entry', function()
     local rows, entry, src = view_rows(repo, 'new.txt')
     local picked = index.selection(rows, 1, 1, 'stage')
     eq(1, #picked)
-    eq(nil, index.write('stage', entry, index.apply(src.index_lines, picked), repo.root))
+    eq({}, { index.write('stage', entry, index.apply(src.index_lines, picked), repo.root) })
     eq('AM new.txt\n', repo.git('status', '--short'))
     eq('one\n', repo.git('show', ':new.txt'))
   end)
@@ -263,5 +299,31 @@ test('an untracked executable is staged as executable', function()
 
     eq(nil, apply_all(repo, 'run.sh', 'stage'))
     assert(repo.git('ls-files', '-s', '--', 'run.sh'):match('^100755 '), 'mode lost')
+  end)
+end)
+
+test('rows of a symlink are refused, whichever side is one', function()
+  helpers.with_repo(function(repo)
+    local function link(target, path)
+      vim.fn.delete(repo.root .. '/' .. path)
+      vim.uv.fs_symlink(target, repo.root .. '/' .. path)
+    end
+    link('old', 'link')
+    link('old', 'was')
+    repo.write('file', { 'one' })
+    repo.commit('init')
+    link('new', 'link')
+    link('new', 'file')
+    link('new', 'untracked')
+    vim.fn.delete(repo.root .. '/was')
+    repo.write('was', { 'one' })
+    for _, path in ipairs({ 'link', 'file', 'untracked', 'was' }) do
+      eq(path .. ' is not a regular file; stage it whole', apply_all(repo, path, 'stage'))
+    end
+    eq('', repo.git('diff', '--cached'))
+
+    repo.git('add', 'link')
+    eq('link is not a regular file; unstage it whole', apply_all(repo, 'link', 'unstage'))
+    eq('new', repo.git('show', ':link'))
   end)
 end)

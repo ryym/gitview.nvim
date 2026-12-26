@@ -17,7 +17,7 @@ local M = {}
 
 --- Whether `text` is a marker line made of `char`. git writes seven of them,
 --- followed by a label on every marker but `=======`. A file with CRLF line
---- endings keeps its `\r`, which `readfile` does not strip.
+--- endings keeps its `\r`.
 --- @param text string
 --- @param char string
 --- @param labelled boolean

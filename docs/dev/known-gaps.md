@@ -101,3 +101,13 @@ _Recorded 2026-12-25_
   So can scrolling to a changed line in one, far below the last changed line colored.
 - It is what Vim does in the file's own buffer too.
 - `:syntax sync fromstart` would get it right, at 160-350 ms per jump near the end of 5000 lines.
+
+## A slow clean filter blocks Neovim
+
+_Recorded 2026-12-26_
+
+- The diff of a single file is read while Neovim waits, and a file with a clean filter goes through it
+  each time. So moving onto such a file in the files pane takes as long as its filter does.
+- In a review, each refresh reads the files checked off the same way. When many of them have a filter that
+  fails, git is run about twice for each, to tell them from the others: 1.8 s for 200 files.
+- Reading in the background, as the diff of a directory is, would avoid both.
