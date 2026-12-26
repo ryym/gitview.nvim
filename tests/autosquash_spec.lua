@@ -274,6 +274,31 @@ test('autosquash: the selection stays where the user went meanwhile', function()
   end)
 end)
 
+test('autosquash: the rewritten commit is followed though an automatic refresh comes meanwhile', function()
+  with_session(with_fixup, function(s, repo)
+    goto_subject(s, 'second')
+    local git, status = require('gitview.git'), require('gitview.status')
+    local real = status.list
+    status.list = function(root)
+      git.run({ 'sleep', '0.5' }, root)
+      return real(root)
+    end
+    local ok, err = pcall(function()
+      press(s.commits_win, 'A')
+      assert(vim.wait(5000, function()
+        return s.reading ~= nil
+      end))
+      vim.wait(350)
+      session.refresh(s, { auto = true })
+      settle(s)
+    end)
+    status.list = real
+    assert(ok, err)
+    eq(nil, s.commits_stale)
+    eq(vim.trim(repo.git('log', '-1', '--format=%H', '--grep=^second$')), s.commits[s.selected.index].full_sha)
+  end)
+end)
+
 test('autosquash: nothing is read or staged while it runs', function()
   with_session(function(repo)
     with_fixup(repo)
