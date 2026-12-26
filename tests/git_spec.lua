@@ -3,50 +3,97 @@ local helpers = dofile('tests/helpers.lua')
 
 local test, eq = _G.test, _G.eq
 
---- `git diff --name-status -z` emits NUL-separated records.
+--- `git diff --raw --numstat -z` emits NUL-separated records.
 local function z(...)
   return table.concat({ ... }, '\0') .. '\0'
 end
 
+--- @param status string
+local function raw(status)
+  return (':100644 100644 1234567 89abcde %s'):format(status)
+end
+
 test('parses ordinary statuses', function()
-  eq({
-    { status = 'M', path = 'a.txt', old_path = 'a.txt', binary = false },
-    { status = 'A', path = 'b.txt', old_path = 'b.txt', binary = false },
-    { status = 'D', path = 'c.txt', old_path = 'c.txt', binary = false },
-  }, git.parse_name_status(z('M', 'a.txt', 'A', 'b.txt', 'D', 'c.txt')))
+  eq(
+    {
+      { status = 'M', path = 'a.txt', old_path = 'a.txt', binary = false },
+      { status = 'A', path = 'b.txt', old_path = 'b.txt', binary = false },
+      { status = 'D', path = 'c d.txt', old_path = 'c d.txt', binary = false },
+    },
+    git.parse_changes(
+      z(
+        raw('M'),
+        'a.txt',
+        raw('A'),
+        'b.txt',
+        raw('D'),
+        'c d.txt',
+        '1\t1\ta.txt',
+        '1\t0\tb.txt',
+        '0\t1\tc d.txt'
+      )
+    )
+  )
 end)
 
-test('parses renames as three records', function()
-  -- The status carries a similarity score and the two paths follow it.
-  eq({
-    { status = 'R', path = 'new.txt', old_path = 'old.txt', binary = false },
-    { status = 'M', path = 'z.txt', old_path = 'z.txt', binary = false },
-  }, git.parse_name_status(z('R100', 'old.txt', 'new.txt', 'M', 'z.txt')))
+test('parses the two paths of a rename', function()
+  eq(
+    {
+      { status = 'R', path = 'new.txt', old_path = 'old.txt', binary = false },
+      { status = 'M', path = 'z.txt', old_path = 'z.txt', binary = false },
+    },
+    git.parse_changes(
+      z(
+        raw('R100'),
+        'old.txt',
+        'new.txt',
+        raw('M'),
+        'z.txt',
+        '0\t0\t',
+        'old.txt',
+        'new.txt',
+        '1\t1\tz.txt'
+      )
+    )
+  )
 end)
 
-test('keeps paths containing spaces intact', function()
-  local changes = git.parse_name_status(z('M', 'dir with space/sp ace.txt'))
-  eq('dir with space/sp ace.txt', changes[1].path)
+test('marks binary files, a rename by its new path', function()
+  local changes = git.parse_changes(
+    z(
+      raw('R090'),
+      'old.bin',
+      'new.bin',
+      raw('M'),
+      'a.txt',
+      raw('M'),
+      'b.bin',
+      '-\t-\t',
+      'old.bin',
+      'new.bin',
+      '1\t0\ta.txt',
+      '-\t-\tb.bin'
+    )
+  )
+  eq({ true, false, true }, { changes[1].binary, changes[2].binary, changes[3].binary })
 end)
 
 test('parses an empty diff', function()
-  eq({}, git.parse_name_status(''))
+  eq({}, git.parse_changes(''))
 end)
 
-test('finds binary paths in numstat', function()
-  local out = z('1\t0\ttext.txt', '-\t-\timage.png')
-  eq({ ['image.png'] = true }, git.parse_binary(out))
-end)
-
-test('skips the empty path field renames leave in numstat', function()
-  -- A renamed entry is `add<TAB>del<TAB>` followed by the old and new paths.
-  local out = z('0\t0\t', 'old.txt', 'new.txt', '-\t-\tblob.bin')
-  eq({ ['blob.bin'] = true }, git.parse_binary(out))
-end)
-
-test('marks a binary rename by its new path', function()
-  local out = z('-\t-\t', 'old.bin', 'new.bin')
-  eq({ ['new.bin'] = true }, git.parse_binary(out))
+test('a content that cannot be read costs the binary flags, not the listing', function()
+  helpers.with_repo(function(repo)
+    repo.write('a.txt', { 'one' })
+    repo.git('add', '-A')
+    repo.git('commit', '-qm', 'one')
+    local sha = vim.trim(repo.git('rev-parse', 'HEAD:a.txt'))
+    repo.write('a.txt', { 'two' })
+    repo.git('add', '-A')
+    vim.fn.delete(('%s/.git/objects/%s/%s'):format(repo.root, sha:sub(1, 2), sha:sub(3)))
+    local changes = assert(git.changed_staged(repo.root))
+    eq({ 'a.txt', 'M' }, { changes[1].path, changes[1].status })
+  end)
 end)
 
 test('parses a cat-file batch stream', function()

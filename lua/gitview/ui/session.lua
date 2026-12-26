@@ -103,6 +103,8 @@ local M = {}
 ---        agrees with, held open because the cursor is on a commit it dropped
 --- @field refreshed_at integer? when the repository was last re-read, in
 ---        milliseconds, so that automatic refreshes can be throttled
+--- @field index_path string?
+--- @field index_read table? the `index_stamp` of the index when last read
 --- @field watcher uv.uv_fs_poll_t? watches the index for writes; nil when the
 ---        git directory could not be resolved
 --- @field common_dir string? the directory the worktrees share, once resolved
@@ -623,30 +625,25 @@ local function place_next(s, find, row)
 end
 
 --- The commits of the list the commits pane shows, or nothing when there is no
---- HEAD to read one from.
+--- HEAD to read one from. Notes in `has_head` which it was.
 ---
 --- The review's list ends at HEAD as it is now when the review ends at the
 --- working tree, so that what is committed during the review is in it.
----
---- `git log` fails outright in a repository with no commit rather than printing
---- an empty log, so the question has to be asked before the command is run.
 --- @param s gitview.Session
 --- @return gitview.Commit[]
 local function read_commits(s)
-  if not s.has_head then
-    return {}
-  end
   local span
   if s.listing == 'review' then
     local r = assert(s.review)
     span = { from = r.from, to = r.scope.range.new }
   end
   local commits, err = git.log(config.values.commit_count, s.root, span)
-  if not commits then
+  -- A log that ends at HEAD succeeds only if there is one.
+  s.has_head = commits ~= nil and not (span and span.to) or git.has_head(s.root)
+  if not commits and s.has_head then
     util.git_error({ what = 'git log', stderr = err or '' })
-    return {}
   end
-  return commits
+  return commits or {}
 end
 
 --- What the branch tracks and which commits it does not have yet, or nothing
@@ -724,13 +721,18 @@ local function watch_refs(s)
     local w = vim.uv.new_fs_poll()
     if w then
       -- A file that is not there is reported as an error, and then as a change
-      -- once it appears; either is a reason to look again. A ref only in
-      -- `packed-refs` has no file of its own until it next moves.
+      -- once it appears. A ref only in `packed-refs` has no file of its own
+      -- until it next moves.
+      local file = vim.fs.joinpath(s.common_dir, path)
+      local absent = vim.uv.fs_stat(file) == nil
       w:start(
-        vim.fs.joinpath(s.common_dir, path),
+        file,
         REF_POLL_MS,
-        vim.schedule_wrap(function()
-          on_ref_poll(s)
+        vim.schedule_wrap(function(err)
+          if not (err and absent) then
+            on_ref_poll(s)
+          end
+          absent = err ~= nil
         end)
       )
       watchers[#watchers + 1] = w
@@ -2025,10 +2027,6 @@ local function read_log(s, id)
   if busy(s) then
     return
   end
-  -- Re-read rather than kept from `open`: the first commit can be made while
-  -- the session is open, and it is one process against the several `status.list`
-  -- already spends.
-  s.has_head = git.has_head(s.root)
   local commits = read_commits(s)
   if id and id.kind == 'commit' then
     local found = false
@@ -2098,6 +2096,14 @@ local function see_files(s)
   end
 end
 
+--- What tells one write of the index from another.
+--- @param s gitview.Session
+--- @return table?
+local function index_stamp(s)
+  local stat = s.index_path and vim.uv.fs_stat(s.index_path)
+  return stat and { stat.mtime, stat.ino, stat.size } or nil
+end
+
 --- Read the uncommitted changes in the background, then redraw both panes.
 ---
 --- Listing untracked files walks the whole working tree, which takes a second in
@@ -2119,13 +2125,15 @@ end
 ---        select in place of `from`, should it still be selected once read: the
 ---        commit an autosquash rewrote, which would otherwise hold the old list
 ---        open
-local function read_status(s, report, keep_unchanged, follow)
+--- @param log_read boolean? whether the log has only just been read
+local function read_status(s, report, keep_unchanged, follow, log_read)
   if busy(s) then
     return
   end
   s.reads = s.reads + 1
   local read = s.reads
   s.reading = true
+  s.index_read = index_stamp(s)
   git.async(function()
     return status.list(s.root)
   end, function(entries, err)
@@ -2134,6 +2142,7 @@ local function read_status(s, report, keep_unchanged, follow)
     end
     s.reading = nil
     if not entries then
+      s.index_read = nil
       if report then
         util.git_error(err)
       end
@@ -2162,7 +2171,9 @@ local function read_status(s, report, keep_unchanged, follow)
     -- the list behind them is off screen, so re-reading it would buy nothing.
     -- Backing out is what reads it again.
     if not s.scope then
-      read_log(s, id)
+      if not log_read then
+        read_log(s, id)
+      end
     else
       reread_scope(s, s.scope)
     end
@@ -2185,7 +2196,7 @@ end
 
 --- How long an automatic refresh waits after the last one.
 ---
---- `TabEnter` fires on every move between tab pages, and a refresh is seven
+--- `TabEnter` fires on every move between tab pages, and a refresh is several
 --- subprocesses and a view, so without this a session would re-read the
 --- repository on each one, including a glance at another tab page and straight
 --- back.
@@ -4033,16 +4044,21 @@ local function watch_index(s)
   if not dir then
     return
   end
+  s.index_path = vim.fs.joinpath(dir, 'index')
   local watcher = vim.uv.new_fs_poll()
   if not watcher then
     return
   end
   s.watcher = watcher
   watcher:start(
-    vim.fs.joinpath(dir, 'index'),
+    s.index_path,
     INDEX_POLL_MS,
     vim.schedule_wrap(function(err)
       if err or M.current() ~= s then
+        return
+      end
+      -- Already read, as it is after a command of the session's own.
+      if s.index_read and vim.deep_equal(index_stamp(s), s.index_read) then
         return
       end
       -- Every other trigger fires at a break in what the user is doing. This one
@@ -4193,7 +4209,7 @@ function M.open()
     listing = 'log',
     ignore_whitespace = config.values.ignore_whitespace,
     layer = config.values.shown_changes,
-    has_head = git.has_head(root),
+    has_head = false,
   }
   s.commits = read_commits(s)
   reread_refs(s)
@@ -4345,7 +4361,7 @@ function M.open()
   -- Once the files are in, the cursor lands on the first of them, unless it has
   -- been moved to the commits in the meantime: the row it is on in the files
   -- pane is the notice's, which stands for nothing and so names no selection.
-  read_status(s, true, true)
+  read_status(s, true, true, nil, true)
   return s
 end
 
