@@ -4738,3 +4738,32 @@ test('session: an error while a view is read is reported in its place', function
     wait_shown(s, 'first')
   end)
 end)
+
+test('session: a file moved to right after a discard opens where it was left', function()
+  local lines = {}
+  for i = 1, 60 do
+    lines[i] = 'line ' .. i
+  end
+  with_session(function(repo)
+    repo.write('a.txt', { 'one', 'two' })
+    repo.write('b.txt', lines)
+    repo.commit('init')
+    repo.write('a.txt', { 'ONE', 'two' })
+    for i = 5, 55, 5 do
+      lines[i] = 'changed ' .. i
+    end
+    repo.write('b.txt', lines)
+  end, function(s)
+    session.select(s, 2)
+    put_cursor(s, changed_row(s, 'changed 40'))
+    local left = vim.api.nvim_win_get_cursor(s.diff_win)[1]
+    session.select(s, 1)
+    local row = changed_row(s, 'ONE')
+    session.discard_rows(s, row - 1, row)
+    session.select(s, 2)
+    eq(left, vim.api.nvim_win_get_cursor(s.diff_win)[1])
+    settle(s)
+    eq('b.txt', s.entries[selected(s)].path)
+    eq(left, vim.api.nvim_win_get_cursor(s.diff_win)[1])
+  end)
+end)

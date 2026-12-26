@@ -87,6 +87,8 @@ local M = {}
 ---        `shown_key`, while the diff pane still holds it
 --- @field restoring boolean? whether the next view drawn is the first one of
 ---        what is shown, to be put back where it was last left
+--- @field discarded gitview.SelectionId? the file lines were last discarded
+---        from, until the status is read again
 --- @field from_top boolean? whether the next thing shown starts at the top
 ---        wherever it was last left
 --- @field positions table<string, gitview.Position> where the diff pane was
@@ -2247,6 +2249,10 @@ local function read_status(s, report, keep_unchanged, follow, log_read)
     if not target and first and #s.entries > 0 then
       target = { kind = 'file', index = 1 }
     end
+    -- Go to the top only of a file taking the place of the discarded one. What
+    -- the user has moved to since is shown already.
+    s.from_top = s.discarded ~= nil and vim.deep_equal(s.discarded, s.shown)
+    s.discarded = nil
     redraw_list(s, target, keep_unchanged)
   end)
 end
@@ -3678,7 +3684,7 @@ function M.discard_rows(s, first, last)
   end
   -- Start the next file at the top when this one leaves the list. Where it was
   -- last left may be a change, which the same key pressed again would discard.
-  s.from_top = true
+  s.discarded = s.shown
   read_after_change(s)
   return true
 end
