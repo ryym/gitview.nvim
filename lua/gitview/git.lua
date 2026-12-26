@@ -388,17 +388,19 @@ end
 --- @return gitview.Change[]? changes
 --- @return string? err why the command failed
 local function changes_of(prefix, args, cwd, opts)
-  local function listing(formats)
-    local cmd = vim.list_extend({}, prefix)
+  local function listing(formats, config)
+    local cmd = vim.list_extend({ prefix[1] }, config or {})
+    vim.list_extend(cmd, prefix, 2)
     vim.list_extend(cmd, formats)
-    vim.list_extend(cmd, { '-z', '--find-renames' })
+    cmd[#cmd + 1] = '-z'
     return M.run(vim.list_extend(cmd, args), cwd, opts)
   end
-  local res = listing({ '--raw', '--numstat' })
+  local res = listing({ '--raw', '--numstat', '--find-renames' })
   if not res.ok then
-    -- Counting lines reads the contents, and one that cannot be read should cost
-    -- the binary flags alone.
-    res = listing({ '--raw' })
+    -- Read no contents, since one file whose contents cannot be read would fail
+    -- the whole list: neither to count lines, nor to find renames, nor to tell
+    -- a file merely touched from one changed.
+    res = listing({ '--raw', '--no-renames' }, { '-c', 'diff.autoRefreshIndex=false' })
   end
   if not res.ok then
     return nil, res.stderr
