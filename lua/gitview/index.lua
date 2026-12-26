@@ -15,6 +15,7 @@ local M = {}
 --- What the index records for a file no filter has anything to say about.
 local DEFAULT_MODE = '100644'
 local EXEC_MODE = '100755'
+local LINK_MODE = '120000'
 
 --- @alias gitview.RowOp 'stage'|'unstage'|'discard'
 
@@ -165,28 +166,35 @@ end
 --- @param entry gitview.StatusEntry
 --- @param lines string[] the new index contents
 --- @param root string repository root
+--- @return string? why refused, phrased for the user
 --- @return gitview.GitError? err
 function M.write(op, entry, lines, root)
   local path = entry.path
+  local absolute = vim.fs.joinpath(root, path)
+  local index_mode = git.index_mode(path, root)
+  local stat = vim.uv.fs_lstat(absolute)
+  if index_mode == LINK_MODE or (stat and stat.type == 'link') then
+    return ('%s is not a regular file; %s it whole'):format(path, op)
+  end
   if #lines == 0 and drops_entry(op, entry, root) then
     local err = git.remove_index_entry(path, root)
     if err then
-      return { what = 'git update-index --force-remove', stderr = err }
+      return nil, { what = 'git update-index --force-remove', stderr = err }
     end
     return nil
   end
 
   -- Carrying the mode over matters for an executable file; a path the index does
   -- not hold yet has none to carry, so the working tree decides.
-  local mode = git.index_mode(path, root) or mode_from_disk(vim.fs.joinpath(root, path))
+  local mode = index_mode or mode_from_disk(absolute)
   local content = #lines == 0 and '' or table.concat(lines, '\n') .. '\n'
   local sha, hash_err = git.hash_object(content, root)
   if not sha then
-    return { what = 'git hash-object', stderr = hash_err or '' }
+    return nil, { what = 'git hash-object', stderr = hash_err or '' }
   end
   local err = git.update_index(mode, sha, path, root)
   if err then
-    return { what = 'git update-index', stderr = err }
+    return nil, { what = 'git update-index', stderr = err }
   end
   return nil
 end
