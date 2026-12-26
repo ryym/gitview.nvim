@@ -199,7 +199,7 @@ test('async runs git without blocking and hands over what it returned', function
     vim.wait(5000, function()
       return got ~= nil
     end)
-    eq({ false, repo.root .. '/.git' }, got)
+    eq({ nil, false, repo.root .. '/.git' }, got)
   end)
 end)
 
@@ -210,7 +210,28 @@ test('async finishes at once when no command is run', function()
   end, function(...)
     got = { n = select('#', ...), ... }
   end)
-  eq({ n = 3, 1, nil, 3 }, got)
+  eq({ n = 4, nil, 1, nil, 3 }, got)
+end)
+
+test('async hands over an error raised before or after a command', function()
+  helpers.with_repo(function(repo)
+    for _, after in ipairs({ false, true }) do
+      local got
+      git.async(function()
+        if after then
+          git.has_head(repo.root)
+        end
+        error('boom')
+      end, function(...)
+        got = { ... }
+      end)
+      assert(vim.wait(5000, function()
+        return got ~= nil
+      end))
+      eq(1, #got)
+      assert(got[1]:find('boom', 1, true), got[1])
+    end
+  end)
 end)
 
 test('run blocks as before outside async', function()

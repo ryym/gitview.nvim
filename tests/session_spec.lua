@@ -192,6 +192,31 @@ test('session: refreshing picks up changes made since', function()
   end)
 end)
 
+--- Count the reads of the status while `fn` runs.
+--- @param fn fun(count: fun(): integer)
+local function counting_reads(fn)
+  local status = require('gitview.status')
+  local real, n = status.list, 0
+  status.list = function(...)
+    n = n + 1
+    return real(...)
+  end
+  local ok, err = pcall(fn, function()
+    return n
+  end)
+  status.list = real
+  assert(ok, err)
+end
+
+--- Refresh automatically, once enough time has passed since the last read for it
+--- not to be put off, and wait for the result.
+--- @param s gitview.Session
+local function refresh_auto(s)
+  vim.wait(350)
+  session.refresh(s, { auto = true })
+  settle(s)
+end
+
 test('session: an automatic refresh picks up changes made since', function()
   with_session(base, function(s, repo)
     repo.write('third.txt', { 'more' })
@@ -211,6 +236,33 @@ test('session: an automatic refresh is throttled and a manual one is not', funct
     session.refresh(s, { auto = true })
     settle(s)
     eq({ 'edit.txt', 'loose.txt' }, rows(s))
+    session.refresh(s)
+    settle(s)
+    eq({ 'edit.txt', 'loose.txt', 'third.txt' }, rows(s))
+  end)
+end)
+
+test('session: an error while the status is read is reported and leaves the session usable', function()
+  with_session(base, function(s, repo)
+    local status = require('gitview.status')
+    local real, notify = status.list, vim.notify
+    local messages = {}
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+    status.list = function(root)
+      require('gitview.git').has_head(root)
+      error('boom')
+    end
+    local ok, err = pcall(function()
+      session.refresh(s)
+      settle(s)
+    end)
+    status.list, vim.notify = real, notify
+    assert(ok, err)
+    eq(1, #messages)
+    assert(messages[1]:find('boom', 1, true), messages[1])
+    repo.write('third.txt', { 'more' })
     session.refresh(s)
     settle(s)
     eq({ 'edit.txt', 'loose.txt', 'third.txt' }, rows(s))
@@ -270,8 +322,7 @@ test('session: only a manual refresh reports a git failure', function()
       messages[#messages + 1] = msg
     end
     local ok, err = pcall(function()
-      session.refresh(s, { auto = true })
-      settle(s)
+      refresh_auto(s)
       eq({}, messages)
       session.refresh(s)
       settle(s)
@@ -900,14 +951,15 @@ test('session: only an index written by someone else is read again', function()
     vim.wait(100) -- for the watcher to have seen the index as it is
     session.select(s, 1)
     press(s, 's')
-    local reads = s.reads
-    eq(false, vim.wait(1500, function()
-      return s.reads > reads
-    end), 'what the session wrote was read twice')
-    repo.git('add', 'loose.txt')
-    assert(vim.wait(5000, function()
-      return s.reads > reads
-    end), 'the write was not noticed')
+    counting_reads(function(count)
+      eq(false, vim.wait(1500, function()
+        return count() > 0
+      end), 'what the session wrote was read twice')
+      repo.git('add', 'loose.txt')
+      assert(vim.wait(5000, function()
+        return count() > 0
+      end), 'the write was not noticed')
+    end)
     settle(s)
   end)
 end)
@@ -2826,8 +2878,7 @@ test('session: an automatic refresh redraws a range ending at the working tree',
     session.show_selected(s)
     assert(table.concat(diff_rows(s), '\n'):find('return 3', 1, true))
     repo.write('a.lua', { 'return 4' })
-    session.refresh(s, { auto = true })
-    settle(s)
+    refresh_auto(s)
     local text = table.concat(diff_rows(s), '\n')
     assert(text:find('return 4', 1, true), text)
   end)
@@ -2859,8 +2910,7 @@ test('session: a range from a clean working tree picks up later edits', function
     session.show_selected(s)
     assert(table.concat(diff_rows(s), '\n'):find('return 2', 1, true))
     repo.write('a.lua', { 'return 3' })
-    session.refresh(s, { auto = true })
-    settle(s)
+    refresh_auto(s)
     local text = table.concat(diff_rows(s), '\n')
     assert(text:find('return 3', 1, true), text)
   end)
@@ -4527,5 +4577,60 @@ test('rows are not unstaged from a view read before a commit', function()
     eq(true, session.apply_to_rows(s, 'unstage', 1, vim.api.nvim_buf_line_count(s.diff_buf)))
     eq(' M f.txt\n', repo.git('status', '--short'))
     settle(s)
+  end)
+end)
+
+test('session: a commit being read is drawn though a refresh moves its row meanwhile', function()
+  with_session(described_history, function(s, repo)
+    local git = require('gitview.git')
+    local real, held = git.commit_detail, false
+    git.commit_detail = function(...)
+      if not held then
+        held = true
+        git.run({ 'sleep', '1' }, repo.root)
+      end
+      return real(...)
+    end
+    local ok, err = pcall(function()
+      land_on(s, { kind = 'commit', index = 2 })
+      assert(vim.wait(2000, function()
+        return held
+      end))
+      repo.git('commit', '-q', '--allow-empty', '-m', 'third')
+      refresh_auto(s)
+      eq({ kind = 'commit', index = 3 }, s.selected)
+      assert(vim.tbl_contains(diff_rows(s), '(loading…)'))
+      wait_read(s)
+    end)
+    git.commit_detail = real
+    assert(ok, err)
+    eq('first', diff_rows(s)[1])
+    assert(not vim.tbl_contains(diff_rows(s), '(loading…)'), table.concat(diff_rows(s), '\n'))
+  end)
+end)
+
+test('session: an error while a view is read is reported in its place', function()
+  with_session(described_history, function(s, repo)
+    local git = require('gitview.git')
+    local real, notify = git.commit_detail, vim.notify
+    local messages = {}
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+    git.commit_detail = function()
+      git.has_head(repo.root)
+      error('boom')
+    end
+    local ok, err = pcall(function()
+      land_on(s, { kind = 'commit', index = 1 })
+      wait_read(s)
+    end)
+    git.commit_detail, vim.notify = real, notify
+    assert(ok, err)
+    eq(1, #messages)
+    assert(messages[1]:find('boom', 1, true), messages[1])
+    eq({ '(could not be read)' }, diff_rows(s))
+    land_on(s, { kind = 'commit', index = 2 })
+    wait_shown(s, 'first')
   end)
 end)

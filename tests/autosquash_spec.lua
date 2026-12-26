@@ -353,7 +353,8 @@ local function run_in(cwd, rev, ends)
   local done, res = false, nil
   require('gitview.git').async(function()
     return autosquash.run(rev, ends or {}, cwd)
-  end, function(r)
+  end, function(err, r)
+    assert(not err, err)
     done, res = true, r
   end)
   assert(vim.wait(5000, function()
