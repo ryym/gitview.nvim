@@ -1,6 +1,5 @@
 --- Throwing unstaged changes away from the working tree.
 local git = require('gitview.git')
-local source = require('gitview.diff.source')
 local status = require('gitview.status')
 
 local M = {}
@@ -255,7 +254,7 @@ local function read_versions(entry, shown, root)
 
   local blob
   if not new then
-    local spec = ':' .. entry.path
+    local spec = git.index_spec(entry.path)
     local raw = git.run({ 'git', 'cat-file', 'blob', spec }, root, { text = false })
     local converted = git.run({ 'git', 'cat-file', '--filters', spec }, root, { text = false })
     for _, res in ipairs({ raw, converted }) do
@@ -272,9 +271,6 @@ local function read_versions(entry, shown, root)
     end
   end
 
-  if not vim.deep_equal(source.working_lines(path), shown.work_lines) then
-    return nil, stale
-  end
   local work = ''
   if stat then
     local f, err = io.open(path, 'rb')
@@ -284,9 +280,11 @@ local function read_versions(entry, shown, root)
     work = f:read('*a') or ''
     f:close()
   end
-  -- Compare the line count of the bytes too, since `readfile` strips carriage
-  -- returns and so does not give the lines to edit.
-  if #git.blob_lines(work) ~= #shown.work_lines then
+  if not vim.deep_equal(git.blob_lines(work), shown.work_lines) then
+    local stored = git.stored({ entry.path }, root)[entry.path]
+    if not stored.err and vim.deep_equal(stored.lines, shown.work_lines) then
+      return nil, ('git converts %s when it is added; discard it whole'):format(entry.path)
+    end
     return nil, stale
   end
   return { work = work, index = blob, exists = stat ~= nil, mode = mode }

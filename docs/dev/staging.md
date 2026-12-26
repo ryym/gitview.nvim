@@ -39,6 +39,12 @@ Positions are read off the rows rather than walked, so rows at the same position
 shift each other and a selection applies in any order. Only the order of insertions at
 one position matters, which is display order.
 
+## Contents are written as they are
+
+The rows hold each version as git stores it, the working tree's included, so the blob is written with
+no filter. `git hash-object --path` would convert the contents a second time. It would also drop the
+CRLF line endings `git add` keeps in a file that has them in the index, as it does not look there.
+
 ## When rows must not be written
 
 Writing rows back is only safe while they state the file faithfully. Two cases fail that,

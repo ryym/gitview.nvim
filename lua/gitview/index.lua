@@ -180,7 +180,7 @@ function M.write(op, entry, lines, root)
   -- not hold yet has none to carry, so the working tree decides.
   local mode = git.index_mode(path, root) or mode_from_disk(vim.fs.joinpath(root, path))
   local content = #lines == 0 and '' or table.concat(lines, '\n') .. '\n'
-  local sha, hash_err = git.hash_object(path, content, root)
+  local sha, hash_err = git.hash_object(content, root)
   if not sha then
     return { what = 'git hash-object', stderr = hash_err or '' }
   end

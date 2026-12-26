@@ -210,9 +210,10 @@ end
 --- out of the header.
 ---
 --- @param out string raw stdout, which must not have been newline-converted
---- @return (string[]|false)[]
+--- @return (string[]|false)[] contents
+--- @return (string|false)[] shas
 function M.parse_batch(out)
-  local results = {}
+  local results, shas = {}, {}
   local pos = 1
   while pos <= #out do
     local nl = out:find('\n', pos, true)
@@ -220,7 +221,8 @@ function M.parse_batch(out)
       break
     end
     local header = out:sub(pos, nl - 1)
-    local size = header:match('^%x+ %w+ (%d+)$')
+    local sha, size = header:match('^(%x+) %w+ (%d+)$')
+    shas[#shas + 1] = sha or false
     if size then
       local body = out:sub(nl + 1, nl + tonumber(size))
       results[#results + 1] = M.blob_lines(body)
@@ -231,29 +233,90 @@ function M.parse_batch(out)
       pos = nl + 1
     end
   end
-  return results
+  return results, shas
 end
 
---- Read many blobs with one `git cat-file` rather than one `git show` each.
---- Spawning a process per file dominates the cost of a large diff.
----
---- @param specs string[] revision specs, e.g. `HEAD:src/init.lua`
+--- The spec of the index's version of a file.
+--- @param path string repo-relative
+--- @return string
+function M.index_spec(path)
+  -- Name the stage, or a path such as `0:foo` would be read as naming one.
+  return ':0:' .. path
+end
+
+--- Ask one `git cat-file` about many objects. Spawning a process per file
+--- dominates the cost of a large diff.
+--- @param mode '--batch'|'--batch-check'
+--- @param specs string[]
 --- @param cwd string
---- @return (string[]|false)[] contents per spec, `false` when it does not exist
-function M.batch_show(specs, cwd)
-  if #specs == 0 then
-    return {}
+--- @param env table<string, string>?
+--- @return string? stdout nil when the command failed
+--- @return integer[] slots the index in `specs` each answer is for
+local function cat_file(mode, specs, cwd, env)
+  local asked, slots = {}, {}
+  for i, spec in ipairs(specs) do
+    -- Leave out a path with a newline, since it would be taken for two specs
+    -- and shift every answer after it.
+    if not spec:find('\n', 1, true) then
+      asked[#asked + 1] = spec
+      slots[#slots + 1] = i
+    end
+  end
+  if #asked == 0 then
+    return '', slots
   end
   -- `text = true` would rewrite CRLF and desynchronise the byte counts in the
   -- headers, so the stream is read raw.
-  local res = M.run({ 'git', 'cat-file', '--batch' }, cwd, {
+  local res = M.run({ 'git', 'cat-file', mode }, cwd, {
     text = false,
-    stdin = table.concat(specs, '\n') .. '\n',
+    env = env,
+    stdin = table.concat(asked, '\n') .. '\n',
   })
-  if not res.ok then
-    return {}
+  return res.ok and res.stdout or nil, slots
+end
+
+--- Put the answers back at the places of what was asked.
+--- @generic T
+--- @param answers T[]
+--- @param slots integer[]
+--- @param count integer
+--- @return (T|false)[]
+local function in_slots(answers, slots, count)
+  local out = {}
+  for i = 1, count do
+    out[i] = false
   end
-  return M.parse_batch(res.stdout)
+  for k, i in ipairs(slots) do
+    out[i] = answers[k] or false
+  end
+  return out
+end
+
+--- Read many blobs at once.
+--- @param specs string[] revision specs, e.g. `HEAD:src/init.lua`
+--- @param cwd string
+--- @param env table<string, string>?
+--- @return (string[]|false)[] contents per spec, `false` when it does not exist
+---         or cannot be asked for
+--- @return (string|false)[] shas
+function M.batch_show(specs, cwd, env)
+  local out, slots = cat_file('--batch', specs, cwd, env)
+  local contents, shas = M.parse_batch(out or '')
+  return in_slots(contents, slots, #specs), in_slots(shas, slots, #specs)
+end
+
+--- The hashes of many blobs, without their contents.
+--- @param specs string[]
+--- @param cwd string
+--- @param env table<string, string>?
+--- @return (string|false)[] shas per spec, as `batch_show` gives them
+local function batch_shas(specs, cwd, env)
+  local out, slots = cat_file('--batch-check', specs, cwd, env)
+  local shas = {}
+  for _, line in ipairs(vim.split(out or '', '\n', { plain = true, trimempty = true })) do
+    shas[#shas + 1] = line:match('^(%x+) blob ') or false
+  end
+  return in_slots(shas, slots, #specs)
 end
 
 --- Parse `git diff --raw --numstat -z`, or `--raw -z` alone, which leaves
@@ -385,19 +448,13 @@ function M.index_mode(path, cwd)
   return res.stdout:match('^(%d+) ')
 end
 
---- Write `content` into the object database and return its hash.
----
---- `--path` is what makes git apply the same clean filter it would for a real
---- checkout of that path. Without it a file under a filter would be stored in
---- its working-tree form and the index would disagree with what `git add` does.
----
---- @param path string repo-relative, for the filters it selects
---- @param content string
+--- Write `content` into the object database as it is and return its hash.
+--- @param content string as git stores it, with nothing left to convert
 --- @param cwd string
 --- @return string? sha
 --- @return string? err
-function M.hash_object(path, content, cwd)
-  local res = M.run({ 'git', 'hash-object', '-w', '--path', path, '--stdin' }, cwd, {
+function M.hash_object(content, cwd)
+  local res = M.run({ 'git', 'hash-object', '-w', '--stdin' }, cwd, {
     stdin = content,
   })
   if not res.ok then
@@ -667,6 +724,230 @@ local function range_args(range)
     return { new }
   end
   return { range.old, range.new }
+end
+
+--- @type table<string, string>
+local object_dirs = {}
+
+--- @param cwd string
+--- @return string? dir absolute path of the object database
+--- @return string? err
+local function object_dir(cwd)
+  if not object_dirs[cwd] then
+    local res = M.run({ 'git', 'rev-parse', '--path-format=absolute', '--git-path', 'objects' }, cwd)
+    if not res.ok then
+      return nil, res.stderr
+    end
+    object_dirs[cwd] = vim.trim(res.stdout)
+  end
+  return object_dirs[cwd]
+end
+
+--- @param lines string[]
+--- @return boolean
+local function has_crlf(lines)
+  for _, line in ipairs(lines) do
+    if line:byte(-1) == 13 then
+      return true
+    end
+  end
+  return false
+end
+
+--- @class gitview.Stored a file of the working tree as git would store it
+--- @field lines string[]? empty when there is no file; nil when only the hash
+---        was asked for
+--- @field sha string? the blob's; nil when there is no file
+--- @field err string? why the file could not be read, on one line
+
+--- Tell the files that git can be asked to read from those it need not be.
+--- @param paths string[]
+--- @param root string
+--- @return string[] wanted
+--- @return table<string, gitview.Stored> settled the rest, by path
+local function to_read(paths, root)
+  local wanted, settled = {}, {}
+  for _, path in ipairs(paths) do
+    local stat, _, code = vim.uv.fs_lstat(vim.fs.joinpath(root, path))
+    if code == 'ENOENT' or code == 'ENOTDIR' or (stat and stat.type == 'directory') then
+      settled[path] = { lines = {} }
+    elseif path:find('\n', 1, true) then
+      settled[path] = { lines = {}, err = 'its name has a newline' }
+    else
+      wanted[#wanted + 1] = path
+    end
+  end
+  return wanted, settled
+end
+
+--- Add files of the working tree to a throwaway index and object database, and
+--- read back what git made of them.
+--- @param paths string[]
+--- @param indexed (string|false)[] per path, the hash the index has it under, for
+---        git to choose the line endings by
+--- @param root string
+--- @param with_lines boolean
+--- @return table<string, gitview.Stored> by path
+local function add_apart(paths, indexed, root, with_lines)
+  local found = {} --- @type table<string, gitview.Stored>
+  if #paths == 0 then
+    return found
+  end
+  local function fail(path, err)
+    found[path] = { lines = {}, err = vim.trim(err):match('^[^\n]*') }
+  end
+  local objects, objects_err = object_dir(root)
+  if not objects then
+    for _, path in ipairs(paths) do
+      fail(path, objects_err or '')
+    end
+    return found
+  end
+
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, 'p')
+  local env = {
+    GIT_INDEX_FILE = vim.fs.joinpath(dir, 'index'),
+    GIT_OBJECT_DIRECTORY = dir,
+    -- Quote the path, or a `:` in it would separate two.
+    GIT_ALTERNATE_OBJECT_DIRECTORIES = '"' .. objects:gsub('[\\"]', '\\%0') .. '"',
+  }
+  local function update_index(args, stdin)
+    local cmd = {
+      'git',
+      -- Turn the split index off, since it would put a file in the repository.
+      '-c',
+      'core.splitIndex=false',
+      '-c',
+      'core.safecrlf=false',
+      -- Do not compress objects, since they are thrown away.
+      '-c',
+      'core.looseCompression=0',
+      'update-index',
+      '-z',
+    }
+    return M.run(vim.list_extend(cmd, args), root, { env = env, stdin = stdin })
+  end
+
+  -- Start from these entries alone rather than a copy of the index, since
+  -- writing one can make git read files other than these.
+  local entries = {}
+  for i, path in ipairs(paths) do
+    if indexed[i] then
+      entries[#entries + 1] = '100644 ' .. indexed[i] .. '\t' .. path .. '\0'
+    end
+  end
+  local seeded = #entries == 0 or update_index({ '--index-info' }, table.concat(entries))
+  if seeded ~= true and not seeded.ok then
+    vim.fn.delete(dir, 'rf')
+    for _, path in ipairs(paths) do
+      fail(path, seeded.stderr)
+    end
+    return found
+  end
+
+  -- Halve the paths until a file that cannot be added is on its own, since it
+  -- leaves out the others given with it.
+  local function add(first, last)
+    local res = update_index(
+      { '--add', '--replace', '--stdin' },
+      table.concat(paths, '\0', first, last) .. '\0'
+    )
+    if res.ok then
+      return
+    end
+    if first == last then
+      fail(paths[first], res.stderr)
+      return
+    end
+    local middle = math.floor((first + last) / 2)
+    add(first, middle)
+    add(middle + 1, last)
+  end
+  add(1, #paths)
+
+  local added = vim.tbl_filter(function(path)
+    return not found[path]
+  end, paths)
+  local specs = vim.tbl_map(M.index_spec, added)
+  local contents, shas
+  if with_lines then
+    contents, shas = M.batch_show(specs, root, env)
+  else
+    shas = batch_shas(specs, root, env)
+  end
+  for i, path in ipairs(added) do
+    if shas[i] and (not contents or contents[i]) then
+      found[path] = { lines = contents and contents[i], sha = shas[i] }
+    else
+      fail(path, 'git could not read it back')
+    end
+  end
+  vim.fn.delete(dir, 'rf')
+  return found
+end
+
+--- @param lines string[]
+--- @return boolean
+local function has_crlf(lines)
+  for _, line in ipairs(lines) do
+    if line:byte(-1) == 13 then
+      return true
+    end
+  end
+  return false
+end
+
+--- Read blobs, and files of the working tree as `git add` would store them, with
+--- line endings converted and clean filters applied. Neither the index nor the
+--- object database is written.
+--- @param specs string[] as for `batch_show`
+--- @param paths string[] repo-relative
+--- @param root string repository root
+--- @return (string[]|false)[] contents per spec, as `batch_show` returns them
+--- @return table<string, gitview.Stored> stored by path
+function M.read(specs, paths, root)
+  local wanted, settled = to_read(paths, root)
+  -- Read the index's versions of the files along with `specs`, to spare a
+  -- process.
+  local all, at = vim.list_extend({}, specs), {}
+  for i, spec in ipairs(specs) do
+    at[spec] = i
+  end
+  for _, path in ipairs(wanted) do
+    local spec = M.index_spec(path)
+    if not at[spec] then
+      all[#all + 1] = spec
+      at[spec] = #all
+    end
+  end
+  local blobs, shas = M.batch_show(all, root)
+  -- Hand over only the versions with CRLF line endings. The others make no
+  -- difference to git, and leaving them out spares a process when none has any.
+  local indexed = {}
+  for i, path in ipairs(wanted) do
+    local k = at[M.index_spec(path)]
+    indexed[i] = blobs[k] and has_crlf(blobs[k]) and shas[k]
+  end
+  return blobs, vim.tbl_extend('error', settled, add_apart(wanted, indexed, root, true))
+end
+
+--- The files of the working tree alone, as `read` reads them.
+--- @param paths string[]
+--- @param root string
+--- @return table<string, gitview.Stored> by path
+function M.stored(paths, root)
+  return (select(2, M.read({}, paths, root)))
+end
+
+--- The hashes alone of files of the working tree, as `stored` gives them.
+--- @param paths string[]
+--- @param root string
+--- @return table<string, gitview.Stored> by path, without lines
+function M.stored_hashes(paths, root)
+  local wanted, settled = to_read(paths, root)
+  local indexed = batch_shas(vim.tbl_map(M.index_spec, wanted), root)
+  return vim.tbl_extend('error', settled, add_apart(wanted, indexed, root, false))
 end
 
 --- What changed between a commit and the working tree, untracked files

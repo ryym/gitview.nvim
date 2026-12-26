@@ -507,36 +507,37 @@ end
 
 local redraw_checks
 
---- What a file under review is read as, for a check to record or to compare
---- with: the lines a view was built from when there is one, since what was
---- read is what was on screen, and otherwise the file as it is now. Nil in a
---- range between commits, whose files cannot change.
+--- What files under review are read as, for a check to record or to compare
+--- with: what a view shows of one when there is a view, since that is what was
+--- read, and otherwise the file as it is now. Nil in a range between commits,
+--- whose files cannot change.
 --- @param s gitview.Session
 --- @param r gitview.Review
---- @param path string
---- @param lines string[]? the new side a view was built from
---- @return {hash:string, binary:boolean?}?
-local function read_as(s, r, path, lines)
+--- @param paths string[]
+--- @param shown table<string, gitview.Source|gitview.File>? what a view shows, by path
+--- @return table<string, string>? hashes by path
+local function read_as(s, r, paths, shown)
   if r.scope.range.new then
     return nil
   end
-  local change
+  local deleted = {}
   for _, c in ipairs(r.scope.changes) do
-    if c.path == path then
-      change = c
-      break
+    deleted[c.path] = c.status == 'D' or nil
+  end
+  local hashes, unread = {}, {}
+  for _, path in ipairs(paths) do
+    if deleted[path] then
+      hashes[path] = review.DELETED
+    elseif shown and shown[path] then
+      hashes[path] = review.hash_of(assert(shown[path].stored))
+    else
+      unread[#unread + 1] = path
     end
   end
-  -- A deleted file's view has an empty new side, which a file emptied would
-  -- have too.
-  if change and change.status == 'D' then
-    return { hash = review.DELETED }
+  for path, file in pairs(git.stored_hashes(unread, s.root)) do
+    hashes[path] = review.hash_of(file)
   end
-  if lines then
-    return { hash = review.hash_lines(lines) }
-  end
-  local binary = change and change.binary or nil
-  return { hash = review.hash_file(vim.fs.joinpath(s.root, path), binary), binary = binary }
+  return hashes
 end
 
 --- Note what the files of a view under review are, from what the view is about
@@ -551,13 +552,14 @@ local function see_sources(s, target, sources)
   if not (r and target.review) or r.scope.range.new then
     return false
   end
-  local moved = false
+  local paths, shown = {}, {}
   for _, src in ipairs(sources) do
     local path = vim.fs.relpath(s.root, src.path) or src.path
-    local now = read_as(s, r, path, src.new_lines)
-    if now and review.see(r.checks, path, now.hash) then
-      moved = true
-    end
+    paths[#paths + 1], shown[path] = path, src
+  end
+  local moved = false
+  for path, hash in pairs(assert(read_as(s, r, paths, shown))) do
+    moved = review.see(r.checks, path, hash) or moved
   end
   return moved
 end
@@ -1336,6 +1338,9 @@ local function range_read_in(read, root, dir)
     conflicts = vim.tbl_filter(function(c)
       return under(c.path)
     end, read.skipped.conflicts or {}),
+    unreadable = vim.tbl_filter(function(f)
+      return under(f.path)
+    end, read.skipped.unreadable or {}),
   }
   return sources, skipped
 end
@@ -1620,6 +1625,11 @@ local function show_commit_file(s, target)
   end
 
   local src = perf.measure('source', source.for_range_change, scope.range, change, s.root)
+  local err = src and src.stored and src.stored.err
+  if err then
+    render.notice(s.diff_buf, ('%s   %s'):format(label, vlib.unreadable_reason(err)))
+    return
+  end
   local moved = src and see_sources(s, target, { src })
   local view = src
     and perf.measure('build', vlib.build, { src }, scope.label, config.values.diff_context, diff_opts(s))
@@ -1737,6 +1747,11 @@ function M.show_selected(s, keep_unchanged, span)
     return
   end
   local src = perf.measure('source', source.for_entry, entry, s.root)
+  local err = src and src.stored and src.stored.err
+  if err then
+    render.notice(s.diff_buf, ('%s   %s'):format(status.label(entry), vlib.unreadable_reason(err)))
+    return
+  end
   local view = src
     and perf.measure('build', vlib.build, { src }, rev_of(s), config.values.diff_context, diff_opts(s))
   if not view then
@@ -2082,17 +2097,16 @@ end
 --- now, whether the review still lists it or not: one put back as it was and
 --- changed again is checked once it is as it was read.
 ---
---- Every one is read again, with no shortcut such as its modification time:
---- a change missed would leave what has not been read marked as read, the worst
---- way for a review to be wrong.
+--- A change missed would leave what has not been read marked as read, the worst
+--- way for a review to be wrong. So whether a file changed is git's answer.
 --- @param s gitview.Session
 local function see_files(s)
   local r = assert(s.review)
   if r.scope.range.new then
     return
   end
-  for path, c in pairs(r.checks) do
-    review.see(r.checks, path, review.hash_file(vim.fs.joinpath(s.root, path), c.binary))
+  for path, file in pairs(git.stored_hashes(vim.tbl_keys(r.checks), s.root)) do
+    review.see(r.checks, path, review.hash_of(file))
   end
 end
 
@@ -3723,10 +3737,7 @@ function M.check_rows(s, first, last)
   end
   -- Read each file as it is now, as a row has no view on screen to go by.
   -- `toggle` records what was read only when it checks the files off.
-  local reads = {}
-  for _, path in ipairs(paths) do
-    reads[path] = read_as(s, r, path)
-  end
+  local reads = read_as(s, r, paths)
   review.toggle(r.checks, paths, reads)
   redraw_checks(s)
   return true
@@ -3809,20 +3820,21 @@ function M.check_shown(s, first, last)
   if many then
     to = select(2, shown_review_files(s, last)) --[[@as integer]]
   end
-  -- Record the lines the view was built from rather than the file now, which
+  -- Record what the view was built from rather than the file now, which
   -- may have moved on without anything having drawn it again. A file shown
   -- with no view, such as a binary one, has nothing on screen to go by but its
   -- name.
   local r = assert(s.review)
   local view = render.view_of(s.diff_buf)
-  local picked, reads = {}, {}
+  local picked, shown = {}, {}
   for i = math.max(at, 1), to do
     local path = paths[i]
     if path then
       local drawn = view and s.drawn and s.drawn.view == view and view.files[many and i or 1]
-      local lines = drawn and (vim.fs.relpath(s.root, drawn.path) == path) and drawn.new_lines or nil
       picked[#picked + 1] = path
-      reads[path] = read_as(s, r, path, lines)
+      if drawn and vim.fs.relpath(s.root, drawn.path) == path then
+        shown[path] = drawn
+      end
     end
   end
   if #picked == 0 then
@@ -3832,7 +3844,7 @@ function M.check_shown(s, first, last)
   if refuses_check(r, picked) then
     return
   end
-  local checked = review.toggle(r.checks, picked, reads)
+  local checked = review.toggle(r.checks, picked, read_as(s, r, picked, shown))
   redraw_checks(s)
   if checked then
     go_to_open(s, paths, to, many == true, 1)

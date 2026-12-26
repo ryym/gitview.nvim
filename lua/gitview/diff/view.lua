@@ -77,7 +77,7 @@ function M.build(sources, rev, context, diff_opts)
         conflicts = src.conflicted and #fhunks or nil,
         old_rev = src.old_rev,
         new_rev = src.new_rev,
-        new_lines = src.new_lines,
+        stored = src.stored,
       }
       file_rows[#file_rows + 1] = offset
       local index = #files
@@ -239,8 +239,14 @@ function M.dispose(view)
   end
 end
 
---- The files a view leaves out, a line each, and why: the binary files, the
---- unmerged ones with no conflict to show, a merge's conflicts left as git left
+--- @param err string
+--- @return string
+function M.unreadable_reason(err)
+  return ('(could not be read: %s)'):format(err)
+end
+
+--- The files a view leaves out, a line each, and why: the binary files, those
+--- that could not be read, the unmerged ones with no conflict to show, a merge's conflicts left as git left
 --- them, and those with no textual difference. Dropping any silently would hide
 --- a real change: a pure rename or a mode change produces no hunks, a binary
 --- file has no versions that can be diffed, an unmerged file is unresolved
@@ -261,6 +267,9 @@ local function skipped_lines(skipped, left_out, unchanged_reason)
     end
   end
   add(skipped.binary, '(binary file)')
+  for _, f in ipairs(skipped.unreadable or {}) do
+    add({ f.path }, M.unreadable_reason(f.err))
+  end
   for _, c in ipairs(skipped.conflicts or {}) do
     -- `CONFLICT (modify/delete)` reads as "modify/delete conflict".
     local kind = c.kind:match('^CONFLICT %((.*)%)$')
