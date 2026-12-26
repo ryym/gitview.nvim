@@ -133,7 +133,7 @@ end
 local function apply_all(repo, path, op)
   local rows, entry, src = view_rows(repo, path)
   local picked = index.selection(rows, 1, #rows, op)
-  local why, err = index.write(op, entry, src.index_lines, picked, repo.root)
+  local why, err = index.write(op, entry, src, picked, repo.root)
   eq(nil, err)
   return why
 end
@@ -214,7 +214,7 @@ test('staging one row at a time converges on a clean working tree', function()
       if #picked == 0 then
         break
       end
-      eq({}, { index.write('stage', entry, src.index_lines, { picked[1] }, repo.root) })
+      eq({}, { index.write('stage', entry, src, { picked[1] }, repo.root) })
     end
 
     eq('', repo.git('diff'))
@@ -231,7 +231,7 @@ test('staging part of an untracked file creates the index entry', function()
     local rows, entry, src = view_rows(repo, 'new.txt')
     local picked = index.selection(rows, 1, 1, 'stage')
     eq(1, #picked)
-    eq({}, { index.write('stage', entry, src.index_lines, picked, repo.root) })
+    eq({}, { index.write('stage', entry, src, picked, repo.root) })
     eq('AM new.txt\n', repo.git('status', '--short'))
     eq('one\n', repo.git('show', ':new.txt'))
   end)
@@ -328,11 +328,12 @@ test('rows of a symlink are refused, whichever side is one', function()
   end)
 end)
 
-test('rows are refused once the index has changed since they were read', function()
+test('rows are refused once the index or HEAD has changed since they were read', function()
   local cases = {
     { op = 'stage', change = { 'add', 'f.txt' } },
     { op = 'unstage', change = { 'add', 'f.txt' } },
     { op = 'unstage', change = { 'reset', '-q' } },
+    { op = 'unstage', change = { 'commit', '-qm', 'outside' } },
     { op = 'stage', change = { 'rm', '-q', '--cached', '-f', 'f.txt' } },
   }
   for _, case in ipairs(cases) do
@@ -347,9 +348,9 @@ test('rows are refused once the index has changed since they were read', functio
 
       repo.git(unpack(case.change))
       local before = repo.git('ls-files', '-s')
-      local why, err = index.write(case.op, entry, src.index_lines, picked, repo.root)
+      local why, err = index.write(case.op, entry, src, picked, repo.root)
       eq(nil, err)
-      assert(why and why:find('has changed in the index', 1, true), why)
+      assert(why and why:find('has changed since', 1, true), why)
       eq(before, repo.git('ls-files', '-s'))
     end)
   end
@@ -365,7 +366,7 @@ test('rows are staged after another file has changed in the index', function()
     local rows, entry, src = view_rows(repo, 'f.txt')
     local picked = index.selection(rows, 1, #rows, 'stage')
     repo.git('add', 'g.txt')
-    eq({}, { index.write('stage', entry, src.index_lines, picked, repo.root) })
+    eq({}, { index.write('stage', entry, src, picked, repo.root) })
     eq('M  f.txt\nM  g.txt\n', repo.git('status', '--short'))
   end)
 end)
@@ -378,5 +379,81 @@ test('rows of a file added with intent to add can be staged', function()
     repo.git('add', '-N', 'new.txt')
     eq(nil, apply_all(repo, 'new.txt', 'stage'))
     eq('one\ntwo\n', repo.git('show', ':new.txt'))
+  end)
+end)
+
+test('unstaging rows of a new file is refused once it is committed', function()
+  helpers.with_repo(function(repo)
+    repo.write('kept.txt', { 'x' })
+    repo.commit('init')
+    repo.write('new.txt', { 'one', 'two' })
+    repo.git('add', 'new.txt')
+    local rows, entry, src = view_rows(repo, 'new.txt')
+    local picked = index.selection(rows, 1, #rows, 'unstage')
+    repo.git('commit', '-qm', 'outside')
+    local why = index.write('unstage', entry, src, picked, repo.root)
+    assert(why and why:find('has changed since', 1, true), why)
+    eq('', repo.git('status', '--short'))
+  end)
+end)
+
+test('rows are unstaged after another file is committed, and staged after any commit', function()
+  helpers.with_repo(function(repo)
+    repo.write('f.txt', { 'one', 'two', 'three' })
+    repo.write('g.txt', { 'one' })
+    repo.commit('init')
+    repo.write('f.txt', { 'ONE', 'two', 'three' })
+    repo.write('g.txt', { 'ONE' })
+    repo.git('add', 'f.txt', 'g.txt')
+    local rows, entry, src = view_rows(repo, 'f.txt')
+    repo.git('commit', '-qm', 'outside', '--', 'g.txt')
+    eq({}, { index.write('unstage', entry, src, index.selection(rows, 1, #rows, 'unstage'), repo.root) })
+    eq(' M f.txt\n', repo.git('status', '--short'))
+
+    repo.git('add', 'f.txt')
+    repo.write('f.txt', { 'ONE', 'two', 'THREE' })
+    rows, entry, src = view_rows(repo, 'f.txt')
+    repo.git('commit', '-qm', 'outside')
+    eq({}, { index.write('stage', entry, src, index.selection(rows, 1, #rows, 'stage'), repo.root) })
+    eq('M  f.txt\n', repo.git('status', '--short'))
+  end)
+end)
+
+test('rows of an untracked file are refused once it has a conflict', function()
+  helpers.with_repo(function(repo)
+    repo.write('kept.txt', { 'x' })
+    repo.commit('init')
+    repo.write('new.txt', { 'one', 'two' })
+    local rows, entry, src = view_rows(repo, 'new.txt')
+    local sha = vim.trim(repo.git('hash-object', '-w', 'new.txt'))
+    local info = {}
+    for stage = 1, 3 do
+      info[stage] = ('100644 %s %d\tnew.txt\n'):format(sha, stage)
+    end
+    vim.fn.system({ 'git', '-C', repo.root, 'update-index', '--index-info' }, table.concat(info))
+    local before = repo.git('ls-files', '-s')
+    local why = index.write('stage', entry, src, index.selection(rows, 1, #rows, 'stage'), repo.root)
+    assert(why and why:find('has changed since', 1, true), why)
+    eq(before, repo.git('ls-files', '-s'))
+  end)
+end)
+
+test('unstaging rows of a new file is refused once an empty version is committed', function()
+  helpers.with_repo(function(repo)
+    repo.write('kept.txt', { 'x' })
+    repo.commit('init')
+    repo.write('new.txt', { 'one', 'two' })
+    repo.git('add', 'new.txt')
+    local rows, entry, src = view_rows(repo, 'new.txt')
+    local picked = index.selection(rows, 1, #rows, 'unstage')
+
+    repo.write('new.txt', {})
+    repo.git('add', 'new.txt')
+    repo.git('commit', '-qm', 'outside')
+    repo.write('new.txt', { 'one', 'two' })
+    repo.git('add', 'new.txt')
+    local why = index.write('unstage', entry, src, picked, repo.root)
+    assert(why and why:find('has changed since', 1, true), why)
+    eq('M  new.txt\n', repo.git('status', '--short'))
   end)
 end)

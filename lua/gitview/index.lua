@@ -158,30 +158,46 @@ local function mode_from_disk(path)
   return DEFAULT_MODE
 end
 
---- Whether the index still has the contents the rows were read from.
---- @param path string
---- @param index_mode string? nil when the index has no entry
---- @param index_lines string[]
+--- The lines of a blob, or nil when there is none.
+--- @param spec string
 --- @param root string
---- @return boolean
-local function is_current(path, index_mode, index_lines, root)
-  if not index_mode then
-    return #index_lines == 0
-  end
-  local res = git.run({ 'git', 'cat-file', 'blob', git.index_spec(path) }, root, { text = false })
-  return res.ok and vim.deep_equal(git.blob_lines(res.stdout), index_lines)
+--- @return string[]?
+local function read_blob(spec, root)
+  local res = git.run({ 'git', 'cat-file', 'blob', spec }, root, { text = false })
+  return res.ok and git.blob_lines(res.stdout) or nil
 end
 
---- Move rows of a file across the index, unless it has changed since they were read.
+--- Whether a file is still as it was when its rows were read.
+--- @param op 'stage'|'unstage'
+--- @param entry gitview.StatusEntry
+--- @param shown gitview.Source what the rows were read from
+--- @param in_index boolean whether the index has an entry for it now
+--- @param root string
+--- @return boolean
+local function is_current(op, entry, shown, in_index, root)
+  -- An entry that cannot be read is a conflict, which is not the same as none.
+  local index_lines = not in_index and {} or read_blob(git.index_spec(entry.path), root)
+  if not vim.deep_equal(index_lines, shown.index_lines) then
+    return false
+  end
+  -- Compare HEAD only when unstaging, because staging takes no lines from it.
+  if op == 'stage' then
+    return true
+  end
+  local head_lines = read_blob('HEAD:' .. (entry.head_path or entry.path), root)
+  return vim.deep_equal(head_lines, entry.head_path and shown.old_lines or nil)
+end
+
+--- Move rows of a file across the index, unless what they were read from has changed.
 ---
 --- @param op 'stage'|'unstage' which direction this came from; see `drops_entry`
 --- @param entry gitview.StatusEntry
---- @param index_lines string[] the index contents the rows were read from
+--- @param shown gitview.Source what the rows were read from
 --- @param rows gitview.Line[] the rows to move, from `selection`
 --- @param root string repository root
 --- @return string? why refused, phrased for the user
 --- @return gitview.GitError? err
-function M.write(op, entry, index_lines, rows, root)
+function M.write(op, entry, shown, rows, root)
   local path = entry.path
   local absolute = vim.fs.joinpath(root, path)
   local index_mode = git.index_mode(path, root)
@@ -189,12 +205,12 @@ function M.write(op, entry, index_lines, rows, root)
   if index_mode == LINK_MODE or (stat and stat.type == 'link') then
     return ('%s is not a regular file; %s it whole'):format(path, op)
   end
-  -- Refuse rows read from an older index, because the file is written whole and
-  -- what was staged elsewhere since would be undone.
-  if not is_current(path, index_mode, index_lines, root) then
-    return ('%s has changed in the index since it was read; try again once it is re-read'):format(path)
+  -- Refuse rows of an older state, because the file is written whole: what was
+  -- staged elsewhere since would be undone, or a commit made since reversed.
+  if not is_current(op, entry, shown, index_mode ~= nil, root) then
+    return ('%s has changed since it was read; try again once it is re-read'):format(path)
   end
-  local lines = M.apply(index_lines, rows)
+  local lines = M.apply(shown.index_lines, rows)
   if #lines == 0 and drops_entry(op, entry, root) then
     local err = git.remove_index_entry(path, root)
     if err then

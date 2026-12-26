@@ -114,10 +114,8 @@ local M = {}
 --- @field config_watcher uv.uv_fs_poll_t? watches the config, where what a
 ---        branch tracks is set; nil when the shared directory could not be
 ---        resolved
---- @field work_lines string[]? the selected file's working tree contents, for
----        discarding
---- @field index_lines string[]? the selected file's index contents, for staging
----        part of it; nil whenever the pane shows a notice instead of a diff
+--- @field source gitview.Source? what the selected file's diff was built from;
+---        nil whenever the pane shows a notice instead of a diff
 --- @field details table<string, gitview.CommitDetail> commits' messages and
 ---        stats by `range_key` of what each is compared in: a commit never
 ---        changes, but its stat is read again when the diff pane is no longer
@@ -1693,7 +1691,7 @@ function M.show_selected(s, keep_unchanged, span)
   if keep_unchanged and id and not reads_worktree(s) and vim.deep_equal(id, s.shown) then
     return
   end
-  s.index_lines, s.work_lines = nil, nil
+  s.source = nil
   local from_top = s.from_top
   s.from_top = nil
 
@@ -1767,7 +1765,7 @@ function M.show_selected(s, keep_unchanged, span)
   end
   view.note = note_of(s)
   draw_placed(s, view)
-  s.index_lines, s.work_lines = src.index_lines, src.new_lines
+  s.source = src
 end
 
 --- Color the rows from the mark to the commits pane's cursor, or none while
@@ -3518,13 +3516,14 @@ local function file_for_rows(s, op)
     return nil, true
   end
   local view = render.view_of(s.diff_buf)
-  if not entry or not view or not s.index_lines then
+  local src = s.source
+  if not entry or not view or not (src and src.index_lines) then
     return nil, false
   end
   if refuses_layer(s, op) then
     return nil, true
   end
-  return { entry = entry, view = view }, false
+  return { entry = entry, view = view, source = src }, false
 end
 
 --- The rows from `first` to `last` that `op` takes, saying so when there are
@@ -3584,7 +3583,7 @@ function M.apply_to_rows(s, op, first, last)
   if not rows then
     return true
   end
-  local stopped, err = index.write(op, file.entry, s.index_lines, rows, s.root)
+  local stopped, err = index.write(op, file.entry, file.source, rows, s.root)
   if stopped then
     util.warn(stopped)
     M.refresh(s)
@@ -3622,7 +3621,7 @@ function M.discard_rows(s, first, last)
     util.info(why or 'nothing to do')
     return true
   end
-  local shown = { lines = view.lines, work_lines = assert(s.work_lines), index_lines = assert(s.index_lines) }
+  local shown = { lines = view.lines, work_lines = file.source.new_lines, index_lines = file.source.index_lines }
   if discard.deletes(entry, shown.work_lines, rows) and not ask(assert(discard.question(wanted))) then
     return true
   end

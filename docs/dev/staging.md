@@ -15,8 +15,8 @@ hands them to `vim.diff`. It never generates diff text, while assembling new con
 what a mixed view's rows already carry.
 
 The difference is that git is told the **result** rather than a **change**. The cost is that
-rows are refused after any change to the file's index contents made elsewhere, where a patch
-would still apply if the change did not overlap.
+rows are refused after any change made elsewhere to the file's contents in the index, or in HEAD
+when unstaging, where a patch would still apply if the change did not overlap.
 
 ## How rows decide the contents
 
@@ -94,8 +94,8 @@ would lift this. They do not correspond row for row, so it is not a small change
 
 ## Known gaps
 
-- **A change to the index while rows are written.** The index is compared with what was shown
-  right before writing, but not locked, so a change another process makes in between is lost.
+- **A change to the index or HEAD while rows are written.** Both are compared with what was shown
+  right before writing, but not locked. A change another process makes in between is undone.
 - **The final newline.** Contents are written with one, so a file with no trailing newline gains
   one when part of it is staged. Fixing it means carrying whether each version ended with a
   newline along with its lines.
