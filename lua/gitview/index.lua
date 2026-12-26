@@ -5,9 +5,7 @@
 --- unified diff text: it reads blobs into line arrays and hands them to
 --- `vim.diff`. The index is written the same way it is read — the new contents
 --- are assembled as lines, hashed, and the index entry pointed at the result.
---- That keeps the concepts already in the pipeline and nothing else, and it
---- cannot be rejected the way applying a patch can: there is no context to
---- match, so there is no `--unidiff-zero` and no failure mode to report.
+--- That keeps the concepts already in the pipeline and nothing else.
 local git = require('gitview.git')
 
 local M = {}
@@ -160,15 +158,30 @@ local function mode_from_disk(path)
   return DEFAULT_MODE
 end
 
---- Make `lines` the index contents for a file.
+--- Whether the index still has the contents the rows were read from.
+--- @param path string
+--- @param index_mode string? nil when the index has no entry
+--- @param index_lines string[]
+--- @param root string
+--- @return boolean
+local function is_current(path, index_mode, index_lines, root)
+  if not index_mode then
+    return #index_lines == 0
+  end
+  local res = git.run({ 'git', 'cat-file', 'blob', git.index_spec(path) }, root, { text = false })
+  return res.ok and vim.deep_equal(git.blob_lines(res.stdout), index_lines)
+end
+
+--- Move rows of a file across the index, unless it has changed since they were read.
 ---
 --- @param op 'stage'|'unstage' which direction this came from; see `drops_entry`
 --- @param entry gitview.StatusEntry
---- @param lines string[] the new index contents
+--- @param index_lines string[] the index contents the rows were read from
+--- @param rows gitview.Line[] the rows to move, from `selection`
 --- @param root string repository root
 --- @return string? why refused, phrased for the user
 --- @return gitview.GitError? err
-function M.write(op, entry, lines, root)
+function M.write(op, entry, index_lines, rows, root)
   local path = entry.path
   local absolute = vim.fs.joinpath(root, path)
   local index_mode = git.index_mode(path, root)
@@ -176,6 +189,12 @@ function M.write(op, entry, lines, root)
   if index_mode == LINK_MODE or (stat and stat.type == 'link') then
     return ('%s is not a regular file; %s it whole'):format(path, op)
   end
+  -- Refuse rows read from an older index, because the file is written whole and
+  -- what was staged elsewhere since would be undone.
+  if not is_current(path, index_mode, index_lines, root) then
+    return ('%s has changed in the index since it was read; try again once it is re-read'):format(path)
+  end
+  local lines = M.apply(index_lines, rows)
   if #lines == 0 and drops_entry(op, entry, root) then
     local err = git.remove_index_entry(path, root)
     if err then

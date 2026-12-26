@@ -190,7 +190,7 @@ Each of these is guarded by a test. Breaking one is a regression even if everyth
 - The diff pane restarts at the top unless it is redrawing the same thing.
 - Staging every unstaged row leaves nothing unstaged.
 - Rows are never written to the index while whitespace is ignored.
-- Rows are discarded only from a file still as it was drawn.
+- Rows are staged, unstaged or discarded only from a file still as it was drawn.
 - Unchanged lines are folded, never dropped, and an opened fold stays open while the same file is
   redrawn.
 - A module a window option can reach through `require` holds no large table; see

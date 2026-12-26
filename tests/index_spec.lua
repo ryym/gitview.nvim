@@ -133,7 +133,7 @@ end
 local function apply_all(repo, path, op)
   local rows, entry, src = view_rows(repo, path)
   local picked = index.selection(rows, 1, #rows, op)
-  local why, err = index.write(op, entry, index.apply(src.index_lines, picked), repo.root)
+  local why, err = index.write(op, entry, src.index_lines, picked, repo.root)
   eq(nil, err)
   return why
 end
@@ -214,7 +214,7 @@ test('staging one row at a time converges on a clean working tree', function()
       if #picked == 0 then
         break
       end
-      eq({}, { index.write('stage', entry, index.apply(src.index_lines, { picked[1] }), repo.root) })
+      eq({}, { index.write('stage', entry, src.index_lines, { picked[1] }, repo.root) })
     end
 
     eq('', repo.git('diff'))
@@ -231,7 +231,7 @@ test('staging part of an untracked file creates the index entry', function()
     local rows, entry, src = view_rows(repo, 'new.txt')
     local picked = index.selection(rows, 1, 1, 'stage')
     eq(1, #picked)
-    eq({}, { index.write('stage', entry, index.apply(src.index_lines, picked), repo.root) })
+    eq({}, { index.write('stage', entry, src.index_lines, picked, repo.root) })
     eq('AM new.txt\n', repo.git('status', '--short'))
     eq('one\n', repo.git('show', ':new.txt'))
   end)
@@ -325,5 +325,58 @@ test('rows of a symlink are refused, whichever side is one', function()
     repo.git('add', 'link')
     eq('link is not a regular file; unstage it whole', apply_all(repo, 'link', 'unstage'))
     eq('new', repo.git('show', ':link'))
+  end)
+end)
+
+test('rows are refused once the index has changed since they were read', function()
+  local cases = {
+    { op = 'stage', change = { 'add', 'f.txt' } },
+    { op = 'unstage', change = { 'add', 'f.txt' } },
+    { op = 'unstage', change = { 'reset', '-q' } },
+    { op = 'stage', change = { 'rm', '-q', '--cached', '-f', 'f.txt' } },
+  }
+  for _, case in ipairs(cases) do
+    helpers.with_repo(function(repo)
+      repo.write('f.txt', { 'one', 'two', 'three' })
+      repo.commit('init')
+      repo.write('f.txt', { 'ONE', 'two', 'three' })
+      repo.git('add', 'f.txt')
+      repo.write('f.txt', { 'ONE', 'two', 'THREE' })
+      local rows, entry, src = view_rows(repo, 'f.txt')
+      local picked = index.selection(rows, 1, #rows, case.op)
+
+      repo.git(unpack(case.change))
+      local before = repo.git('ls-files', '-s')
+      local why, err = index.write(case.op, entry, src.index_lines, picked, repo.root)
+      eq(nil, err)
+      assert(why and why:find('has changed in the index', 1, true), why)
+      eq(before, repo.git('ls-files', '-s'))
+    end)
+  end
+end)
+
+test('rows are staged after another file has changed in the index', function()
+  helpers.with_repo(function(repo)
+    repo.write('f.txt', { 'one' })
+    repo.write('g.txt', { 'one' })
+    repo.commit('init')
+    repo.write('f.txt', { 'ONE' })
+    repo.write('g.txt', { 'ONE' })
+    local rows, entry, src = view_rows(repo, 'f.txt')
+    local picked = index.selection(rows, 1, #rows, 'stage')
+    repo.git('add', 'g.txt')
+    eq({}, { index.write('stage', entry, src.index_lines, picked, repo.root) })
+    eq('M  f.txt\nM  g.txt\n', repo.git('status', '--short'))
+  end)
+end)
+
+test('rows of a file added with intent to add can be staged', function()
+  helpers.with_repo(function(repo)
+    repo.write('kept.txt', { 'x' })
+    repo.commit('init')
+    repo.write('new.txt', { 'one', 'two' })
+    repo.git('add', '-N', 'new.txt')
+    eq(nil, apply_all(repo, 'new.txt', 'stage'))
+    eq('one\ntwo\n', repo.git('show', ':new.txt'))
   end)
 end)

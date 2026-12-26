@@ -3584,9 +3584,10 @@ function M.apply_to_rows(s, op, first, last)
   if not rows then
     return true
   end
-  local stopped, err = index.write(op, file.entry, index.apply(s.index_lines, rows), s.root)
+  local stopped, err = index.write(op, file.entry, s.index_lines, rows, s.root)
   if stopped then
     util.warn(stopped)
+    M.refresh(s)
     return true
   end
   if err then
