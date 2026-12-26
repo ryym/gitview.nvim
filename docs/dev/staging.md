@@ -74,9 +74,8 @@ working tree holds the answer.
 
 ### Symlinks
 
-git stores the path a symlink points to, with no newline after it. Contents written from rows end with
-one, which would leave the link broken, and part of a path means nothing either. So rows are refused
-when the index or the working tree has a symlink.
+git stores the path a symlink points to with no newline after it, while contents written from
+rows end with one, which would break the link.
 
 ### Ignoring whitespace
 
