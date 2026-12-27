@@ -43,8 +43,42 @@ M.values = {
   default_keymaps = true,
 }
 
+--- @type table<string, string[]>
+local CHOICES = {
+  diff_algorithm = { 'myers', 'minimal', 'patience', 'histogram' },
+  shown_changes = { 'both', 'staged', 'unstaged' },
+  file_list_style = { 'flat', 'tree' },
+}
+
+--- @param opts table
+--- @return string? why nil when every option can be taken
+local function mistake_in(opts)
+  if type(opts) ~= 'table' then
+    return ('the configuration is a table, not %s'):format(vim.inspect(opts))
+  end
+  for key, value in pairs(opts) do
+    local want = type(M.values[key])
+    if want == 'nil' then
+      return ('no such option: %s'):format(vim.inspect(key))
+    end
+    if type(value) ~= want then
+      return ('%s takes a %s, not %s'):format(key, want, vim.inspect(value))
+    end
+    local choices = CHOICES[key]
+    if choices and not vim.tbl_contains(choices, value) then
+      return ('%s is one of %s, not %s'):format(key, table.concat(choices, ', '), vim.inspect(value))
+    end
+  end
+  return nil
+end
+
+--- Raises an error, and takes none of `opts`, when one of them is mistaken.
 --- @param opts? gitview.Config
 function M.set(opts)
+  local mistake = mistake_in(opts or {})
+  if mistake then
+    error('gitview: ' .. mistake, 3)
+  end
   M.values = vim.tbl_extend('force', M.values, opts or {})
 end
 
