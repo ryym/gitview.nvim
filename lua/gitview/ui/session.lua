@@ -3318,68 +3318,6 @@ local function wait_for_read(s)
   return true
 end
 
---- Change the index for the file or directory under the cursor, then redraw.
----
---- Both panes are rebuilt from git rather than adjusted in place: the status
---- letters, the file's three versions and which lines count as staged all move
---- together, and re-reading is what keeps them agreeing.
----
---- The cursor is left on the row it was on. With both layers shown, staging or
---- unstaging never removes a file from the list — it still differs from HEAD
---- either way — and the list is ordered by path, so the row goes on meaning the
---- same file. With one alone, a file left with no change in it drops out of the
---- list, and the row moves on to the next file, the next to work through.
----
---- A directory's row takes the files the list shows under it, and none that the
---- layer hides: what the row stands for is what is on screen.
----
---- @param s gitview.Session
---- @param op 'stage'|'unstage'
---- @return boolean handled false when the cursor is on nothing to stage
-function M.apply_to_selected(s, op)
-  local target = s.selected
-  if not target then
-    return false
-  end
-  if wait_for_read(s) or refuses_review(target, op) then
-    return true
-  end
-  local action, why
-  if target.kind == 'dir' then
-    local entries = files_in(s.entries, assert(target.path))
-    local name = list.dir_label(assert(target.path))
-    if op == 'stage' then
-      action, why = stage.stage_all(entries, name)
-    else
-      action, why = stage.unstage_all(entries, s.has_head, name)
-    end
-  elseif target.kind == 'file' then
-    local entry = s.entries[target.index]
-    if not entry then
-      return false
-    end
-    if op == 'stage' then
-      action, why = stage.stage(entry)
-    else
-      action, why = stage.unstage(entry, s.has_head)
-    end
-  else
-    util.info('only an uncommitted file can be staged')
-    return true
-  end
-  if not action then
-    util.info(why or 'nothing to do')
-    return true
-  end
-  local err = stage.run(action, s.root)
-  if err then
-    util.git_error(err)
-    return true
-  end
-  read_after_change(s)
-  return true
-end
-
 --- The files that rows of the files pane stand for, those of a directory being
 --- the ones the list shows under it.
 --- @param s gitview.Session
@@ -3412,23 +3350,35 @@ local function entries_at(s, first, last, op)
   return entries
 end
 
+--- What to call the files `entries_at` finds.
+--- @param s gitview.Session
+--- @param first integer 1-based
+--- @param last integer inclusive
+--- @return string name
+--- @return boolean one_file whether they are the one row of a file
+local function name_at(s, first, last)
+  local t = first == last and list.target_at(s.files_buf, first)
+  if not t then
+    return 'the selection', false
+  end
+  if t.kind == 'dir' then
+    return list.dir_label(assert(t.path)), false
+  end
+  return s.entries[t.index].path, true
+end
+
 --- Change the index for the files under the rows `first` to `last` of the
---- files pane, then redraw; see `apply_to_selected`, which a single row is
---- left to.
+--- files pane, then redraw.
 ---
---- Rows of directories take the files the list shows under them. The files are
---- staged together, as a directory's are, so that an unmerged one among them
---- refuses them all: staging it is how its conflict is marked resolved, which
---- is done file by file.
+--- Rows of directories take the files the list shows under them. An unmerged
+--- file is staged, which marks its conflict resolved, only on its own; among
+--- others it refuses them all.
 --- @param s gitview.Session
 --- @param op 'stage'|'unstage'
 --- @param first integer 1-based
 --- @param last integer inclusive
 --- @return boolean handled false when the rows stand for no file
 function M.apply_to_list_rows(s, op, first, last)
-  if first == last then
-    return M.apply_to_selected(s, op)
-  end
   local entries = entries_at(s, first, last, op)
   if not entries then
     return true
@@ -3439,11 +3389,16 @@ function M.apply_to_list_rows(s, op, first, last)
   if wait_for_read(s) then
     return true
   end
+  local name, one_file = name_at(s, first, last)
   local action, why
-  if op == 'stage' then
-    action, why = stage.stage_all(entries, 'the selection')
+  if one_file and op == 'stage' then
+    action, why = stage.stage(entries[1])
+  elseif one_file then
+    action, why = stage.unstage(entries[1], s.has_head)
+  elseif op == 'stage' then
+    action, why = stage.stage_all(entries, name)
   else
-    action, why = stage.unstage_all(entries, s.has_head, 'the selection')
+    action, why = stage.unstage_all(entries, s.has_head, name)
   end
   if not action then
     util.info(why or 'nothing to do')
@@ -3490,12 +3445,7 @@ function M.discard_list_rows(s, first, last)
   if wait_for_read(s) or refuses_layer(s, 'discard') then
     return true
   end
-  local name = 'the selection'
-  if first == last then
-    local target = assert(list.target_at(s.files_buf, first))
-    name = target.kind == 'dir' and list.dir_label(assert(target.path)) or entries[1].path
-  end
-  local wanted, why = discard.targets(entries, name, s.root)
+  local wanted, why = discard.targets(entries, (name_at(s, first, last)), s.root)
   if not wanted then
     util.info(why or 'nothing to do')
     return true
