@@ -115,7 +115,7 @@ function M.terminate(proc)
 end
 
 --- Run `fn` without blocking on the git commands it runs, and hand what it
---- returns to `done`.
+--- returns, or the error it raised, to `done`.
 ---
 --- `fn` is ordinary synchronous code: every `M.run` inside it yields rather than
 --- waits. So `done` may be called before this returns, when `fn` runs no command.
@@ -124,15 +124,15 @@ end
 --- caller's business.
 ---
 --- @param fn fun(): ...
---- @param done fun(...)
+--- @param done fun(err: string?, ...) `err`, with a traceback, when `fn` raised an
+---        error, and otherwise what it returned
 function M.async(fn, done)
   local co = coroutine.create(fn)
   local function finish(ok, ...)
     if not ok then
-      error(debug.traceback(co, (...)), 0)
-    end
-    if coroutine.status(co) == 'dead' then
-      done(...)
+      done(debug.traceback(co, tostring((...))))
+    elseif coroutine.status(co) == 'dead' then
+      done(nil, ...)
     end
   end
   async_threads[co] = function(out)

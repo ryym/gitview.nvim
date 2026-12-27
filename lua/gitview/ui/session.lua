@@ -5,6 +5,7 @@
 --- redrawn when the repository changes underneath it — which it does by itself
 --- on entering its tab page — and to follow the cursor from one file to the next.
 local autosquash = require('gitview.autosquash')
+local auto_refresh = require('gitview.ui.auto_refresh')
 local commit = require('gitview.commit')
 local config = require('gitview.config')
 local dlib = require('gitview.diff.lines')
@@ -44,12 +45,11 @@ local M = {}
 ---        `uncommitted` with a change in `layer`
 --- @field files_notice string? shown in place of the files while there are none
 ---        to show yet: until the first read finishes, or after it failed
---- @field reads integer bumped by every read of the status, so a read can tell
----        whether a later one has made it obsolete
---- @field reading boolean? whether a read of the status is under way
---- @field outdated boolean? whether the session has changed the index since the
----        panes were drawn. Staging from them then would write back the state
----        they show, undoing the change, so it waits for the read to catch up
+--- @field reading table? the read of the status under way; see `run_job`
+--- @field outdated boolean? whether the session has changed the repository since
+---        the panes were drawn; see `read_after_change`. Staging from them then
+---        would write back the state they show, undoing the change, so it waits
+---        for the read to catch up
 --- @field commits gitview.Commit[] the commits of the list the commits pane
 ---        shows, newest first; see `listing`
 --- @field upstream gitview.Upstream? what the branch tracks; nil when nothing
@@ -87,22 +87,24 @@ local M = {}
 ---        `shown_key`, while the diff pane still holds it
 --- @field restoring boolean? whether the next view drawn is the first one of
 ---        what is shown, to be put back where it was last left
+--- @field discarded gitview.SelectionId? the file lines were last discarded
+---        from, until the status is read again
 --- @field from_top boolean? whether the next thing shown starts at the top
 ---        wherever it was last left
 --- @field positions table<string, gitview.Position> where the diff pane was
 ---        last left on each thing shown, by `position_key`
 --- @field focused gitview.Focused[] the last two things the diff pane showed
 ---        while focused, the latest first; see `note_focused`
---- @field generation integer bumped by every draw, so one read in the
----        background can tell whether it is still wanted
+--- @field generation integer bumped whenever the diff pane is to be drawn anew, so
+---        that a view read in the background can tell whether it is still wanted
 --- @field pending {generation:integer, span:gitview.PerfSpan}? the view waiting
 ---        to be read in the background; see `read_pending`
---- @field loading boolean? whether a view is being read in the background
+--- @field loading {generation:integer, span:gitview.PerfSpan}? the view being read
+---        in the background
 --- @field has_head boolean whether the repository has a commit; re-read on refresh
 --- @field commits_stale boolean? whether `commits` is a list `git log` no longer
 ---        agrees with, held open because the cursor is on a commit it dropped
---- @field refreshed_at integer? when the repository was last re-read, in
----        milliseconds, so that automatic refreshes can be throttled
+--- @field auto gitview.AutoRefresh
 --- @field index_path string?
 --- @field index_read table? the `index_stamp` of the index when last read
 --- @field watcher uv.uv_fs_poll_t? watches the index for writes; nil when the
@@ -191,6 +193,32 @@ end
 --- @return boolean
 local function busy(s)
   return s.autosquash ~= nil or s.committing ~= nil
+end
+
+--- Run `fn` in the background, with `job` in `s[kind]` until it ends. Every such
+--- work of a session goes through here, so that none is left marked as under way
+--- once it has failed.
+---
+--- Nothing comes of it when the session has closed meanwhile, or another job of
+--- the kind has taken its place.
+--- @param s gitview.Session
+--- @param kind 'reading'|'loading'|'autosquash'
+--- @param job table
+--- @param fn fun(): ...
+--- @param done fun(err: string?, ...) `err` when `fn` raised an error, and
+---        otherwise what it returned
+local function run_job(s, kind, job, fn, done)
+  s[kind] = job
+  git.async(fn, function(...)
+    if s[kind] ~= job then
+      return
+    end
+    s[kind] = nil
+    if M.sessions[s.tab] == s then
+      done(...)
+      s.auto:retry()
+    end
+  end)
 end
 
 --- What the diff pane compares, by layer. Unlike the diff commands there is no
@@ -1464,6 +1492,17 @@ local function draw_loading(s, target)
   render.draw(s.diff_buf, vlib.placeholder(label, LOADING, header))
 end
 
+--- Whether a draw asked for at `generation` is still wanted: nothing has been
+--- drawn since, and the session is still there to draw into.
+--- @param s gitview.Session
+--- @param generation integer
+--- @return boolean
+local function is_wanted(s, generation)
+  return s.generation == generation
+    and M.sessions[s.tab] == s
+    and vim.api.nvim_buf_is_valid(s.diff_buf)
+end
+
 --- Read the view `s.pending` asks for without blocking, and draw it if it is
 --- still wanted once it has been read.
 ---
@@ -1486,34 +1525,33 @@ local function read_pending(s)
     return
   end
   local target = assert(s.selected)
-  s.loading = true
-  git.async(function()
+  run_job(s, 'loading', job, function()
     return read_many(s, target)
-  end, function(draw)
-    s.loading = nil
-    if M.sessions[s.tab] ~= s or not vim.api.nvim_buf_is_valid(s.diff_buf) then
+  end, function(err, draw)
+    if s.pending or not is_wanted(s, job.generation) then
       job.span:finish({ dropped = true })
+      read_pending(s)
       return
     end
-    if job.generation == s.generation then
-      draw()
-      job.span:finish()
-    else
-      job.span:finish({ dropped = true })
+    if not err then
+      local ok, draw_err = xpcall(draw, debug.traceback)
+      err = not ok and draw_err or nil
     end
-    read_pending(s)
+    if err then
+      util.git_error({ what = 'reading the view', stderr = err })
+      render.notice(s.diff_buf, '(could not be read)')
+    end
+    job.span:finish()
   end)
 end
 
---- Whether a draw asked for at `generation` is still wanted: nothing has been
---- drawn since, and the session is still there to draw into.
+--- Start over with the view being read in the background, if there is one still
+--- wanted. The lists have been redrawn, and its row may have moved.
 --- @param s gitview.Session
---- @param generation integer
---- @return boolean
-local function is_wanted(s, generation)
-  return s.generation == generation
-    and M.sessions[s.tab] == s
-    and vim.api.nvim_buf_is_valid(s.diff_buf)
+local function reload_view(s)
+  if s.loading and s.loading.generation == s.generation and not s.pending then
+    s.pending = { generation = s.generation, span = perf.start('select', { reloaded = true }) }
+  end
 end
 
 --- Draw a commit, or a directory of one, read before on the next turn of the
@@ -1526,16 +1564,15 @@ end
 --- the draw stale. No placeholder is drawn: the view takes a moment at most,
 --- and a placeholder would only blink before it.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a commit, or a directory of one
 --- @param span gitview.PerfSpan
-local function draw_kept(s, target, span)
+local function draw_kept(s, span)
   local generation = s.generation
   vim.defer_fn(function()
     if not is_wanted(s, generation) then
       span:finish({ kept = true, dropped = true })
       return
     end
-    read_many(s, target)()
+    read_many(s, assert(s.selected))()
     span:finish({ kept = true })
   end, 0)
 end
@@ -1566,16 +1603,15 @@ local DIR_WAIT_MS = 100
 --- the view it had, which the selection no longer names, so nothing done in it
 --- reaches the file it shows.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a directory
 --- @param span gitview.PerfSpan
-local function read_dir_later(s, target, span)
+local function read_dir_later(s, span)
   local generation = s.generation
   vim.defer_fn(function()
     if not is_wanted(s, generation) then
       span:finish({ dropped = true })
       return
     end
-    read_behind_placeholder(s, target, span)
+    read_behind_placeholder(s, assert(s.selected), span)
   end, DIR_WAIT_MS)
 end
 
@@ -1592,11 +1628,11 @@ local function show_many(s, target, span)
     return
   end
   if is_kept(s, target) then
-    draw_kept(s, target, span)
+    draw_kept(s, span)
     return
   end
   if target.kind == 'dir' or target.kind == 'commit_dir' then
-    read_dir_later(s, target, span)
+    read_dir_later(s, span)
     return
   end
   read_behind_placeholder(s, target, span)
@@ -1689,8 +1725,10 @@ function M.show_selected(s, keep_unchanged, span)
   -- tree is named by something that says nothing about the contents — a path,
   -- the working-tree row — and it has to be built again.
   if keep_unchanged and id and not reads_worktree(s) and vim.deep_equal(id, s.shown) then
+    reload_view(s)
     return
   end
+  s.generation = s.generation + 1
   s.source = nil
   local from_top = s.from_top
   s.from_top = nil
@@ -1829,9 +1867,6 @@ local function sync_selection(s, win, force, keep_unchanged)
     return
   end
   s.selected = target
-  -- Every draw takes a generation, so one read in the background can tell that
-  -- it is no longer wanted.
-  s.generation = s.generation + 1
   -- From the cursor landing to the view being on screen: the wait the reader
   -- actually has, whatever it is made of.
   local span = perf.start('select', { gen = s.generation, kind = target and target.kind })
@@ -2116,6 +2151,16 @@ local function index_stamp(s)
   return stat and { stat.mtime, stat.ino, stat.size } or nil
 end
 
+--- Whether the user is in the middle of something a redraw would disturb, as in
+--- a visual selection.
+--- @param s gitview.Session
+--- @return boolean
+local function in_use(s)
+  local mode = vim.fn.mode()
+  -- Ignore terminal mode because a redraw does not disturb typing in a terminal.
+  return M.current() == s and mode ~= 'n' and mode ~= 't'
+end
+
 --- Read the uncommitted changes in the background, then redraw both panes.
 ---
 --- Listing untracked files walks the whole working tree, which takes a second in
@@ -2142,20 +2187,22 @@ local function read_status(s, report, keep_unchanged, follow, log_read)
   if busy(s) then
     return
   end
-  s.reads = s.reads + 1
-  local read = s.reads
-  s.reading = true
+  s.auto:started()
   s.index_read = index_stamp(s)
-  git.async(function()
+  run_job(s, 'reading', {}, function()
     return status.list(s.root)
-  end, function(entries, err)
-    if s.reads ~= read or M.sessions[s.tab] ~= s then
+  end, function(raised, entries, err)
+    -- Read again later rather than redraw under a visual selection begun
+    -- meanwhile, because it would take away the lines being selected.
+    if not report and not raised and in_use(s) then
+      s.auto:request()
       return
     end
-    s.reading = nil
     if not entries then
       s.index_read = nil
-      if report then
+      if raised then
+        util.git_error({ what = 'reading the status', stderr = raised })
+      elseif report then
         util.git_error(err)
       end
       -- A list already on screen is still the best there is, but a notice
@@ -2202,17 +2249,23 @@ local function read_status(s, report, keep_unchanged, follow, log_read)
     if not target and first and #s.entries > 0 then
       target = { kind = 'file', index = 1 }
     end
+    -- Go to the top only of a file taking the place of the discarded one. What
+    -- the user has moved to since is shown already.
+    s.from_top = s.discarded ~= nil and vim.deep_equal(s.discarded, s.shown)
+    s.discarded = nil
     redraw_list(s, target, keep_unchanged)
   end)
 end
 
---- How long an automatic refresh waits after the last one.
----
---- `TabEnter` fires on every move between tab pages, and a refresh is several
---- subprocesses and a view, so without this a session would re-read the
---- repository on each one, including a glance at another tab page and straight
---- back.
-local REFRESH_THROTTLE_MS = 300
+--- Read everything again after the session has changed the repository. Until
+--- then nothing is staged from the panes.
+--- @param s gitview.Session
+--- @param follow? {from:gitview.SelectionId, to:gitview.SelectionId} as for
+---        `read_status`
+local function read_after_change(s, follow)
+  s.outdated = true
+  read_status(s, true, false, follow)
+end
 
 --- Re-read the repository and redraw both panes, once the read has finished in
 --- the background; see `read_status`.
@@ -2223,27 +2276,22 @@ local REFRESH_THROTTLE_MS = 300
 --- again.
 ---
 --- @param s gitview.Session
---- @param opts? {auto?:boolean} `auto` for a refresh nothing asked for. It is
----        throttled, it says nothing when git fails, since the trigger will come
+--- @param opts? {auto?:boolean} `auto` for a refresh nothing asked for. It may be
+---        put off, it says nothing when git fails, since the trigger will come
 ---        again and a message per attempt would be noise, and it leaves the diff
 ---        pane alone when what it shows cannot have changed.
 function M.refresh(s, opts)
-  local auto = opts and opts.auto or false
-  -- Skip while an autosquash or a commit runs, saying so only when asked: it
-  -- reads everything again when it ends.
+  if opts and opts.auto then
+    s.auto:request()
+    return
+  end
+  -- An autosquash or a commit reads everything again when it ends.
   if busy(s) then
-    if not auto then
-      local what = s.autosquash and 'an autosquash' or 'a commit'
-      util.info(what .. ' is running; the repository is read again once it ends')
-    end
+    local what = s.autosquash and 'an autosquash' or 'a commit'
+    util.info(what .. ' is running; the repository is read again once it ends')
     return
   end
-  local now = math.floor(vim.uv.hrtime() / 1000000)
-  if auto and s.refreshed_at and now - s.refreshed_at < REFRESH_THROTTLE_MS then
-    return
-  end
-  s.refreshed_at = now
-  read_status(s, not auto, auto)
+  read_status(s, true, false)
 end
 
 --- Follow the list's cursor, replacing a held-back commit list first.
@@ -2288,7 +2336,6 @@ function M.set_whitespace(s, ignore)
     return false
   end
   s.ignore_whitespace = ignore
-  s.generation = s.generation + 1
   M.show_selected(s)
   return true
 end
@@ -2324,7 +2371,6 @@ function M.set_layer(s, layer)
   place_next(s, place.same_line)
   s.layer = layer
   s.entries = in_layer(s.uncommitted, s.layer)
-  s.generation = s.generation + 1
   local target = target_of_id(s, id)
   if not target and id and (id.kind == 'file' or id.kind == 'dir') and #s.entries > 0 then
     target = { kind = 'file', index = 1 }
@@ -2799,15 +2845,11 @@ function M.autosquash(s)
     end
   end
   local from = assert(id_of(s, target))
-  s.autosquash = { from = from }
   local root = s.root
-  git.async(function()
+  run_job(s, 'autosquash', { from = from }, function()
     return autosquash.run(commit.full_sha, ends, root)
-  end, function(res)
-    if M.sessions[s.tab] ~= s then
-      return
-    end
-    s.autosquash = nil
+  end, function(err, res)
+    res = err and { failed = err } or res
     local follow
     if res.refused then
       util.info('not autosquashed: ' .. res.refused)
@@ -2826,7 +2868,7 @@ function M.autosquash(s)
       follow = { from = from, to = to }
     end
     -- Read even when nothing was run: whatever changed meanwhile went unread.
-    read_status(s, true, false, follow)
+    read_after_change(s, follow)
   end)
   return true
 end
@@ -3050,7 +3092,7 @@ local function finish_commit(s, c, res)
     end
   end
   if M.sessions[s.tab] == s then
-    read_status(s, true)
+    read_after_change(s)
   end
 end
 
@@ -3095,9 +3137,14 @@ function M.commit(s)
   c = { text = text, amend = amend } --- @type gitview.Committing
   s.committing = c
   message.lock(m.buf, message_title(s), true)
-  c.proc = commit.start(text, amend, s.root, function(res)
+  local ok, proc = pcall(commit.start, text, amend, s.root, function(res)
     finish_commit(s, c, res)
   end)
+  if ok then
+    c.proc = proc
+  else
+    finish_commit(s, c, { ok = false, code = -1, stdout = '', stderr = proc })
+  end
   return true
 end
 
@@ -3330,8 +3377,7 @@ function M.apply_to_selected(s, op)
     util.git_error(err)
     return true
   end
-  s.outdated = true
-  M.refresh(s)
+  read_after_change(s)
   return true
 end
 
@@ -3409,8 +3455,7 @@ function M.apply_to_list_rows(s, op, first, last)
     util.git_error(err)
     return true
   end
-  s.outdated = true
-  M.refresh(s)
+  read_after_change(s)
   return true
 end
 
@@ -3464,8 +3509,7 @@ function M.discard_list_rows(s, first, last)
   if err then
     util.git_error(err)
   end
-  s.outdated = true
-  M.refresh(s)
+  read_after_change(s)
   return true
 end
 
@@ -3596,8 +3640,7 @@ function M.apply_to_rows(s, op, first, last)
   if file.view.layer then
     place_after(s, file.view, at)
   end
-  s.outdated = true
-  M.refresh(s)
+  read_after_change(s)
   return true
 end
 
@@ -3641,9 +3684,8 @@ function M.discard_rows(s, first, last)
   end
   -- Start the next file at the top when this one leaves the list. Where it was
   -- last left may be a change, which the same key pressed again would discard.
-  s.from_top = true
-  s.outdated = true
-  M.refresh(s)
+  s.discarded = s.shown
+  read_after_change(s)
   return true
 end
 
@@ -4028,9 +4070,6 @@ local function set_hooks()
 end
 
 --- How often the index is looked at to see whether it has been written.
----
---- Slower than the throttle on a refresh, so that a write and a tab page change
---- landing together are still one re-read rather than two.
 local INDEX_POLL_MS = 1000
 
 --- Re-read a session whenever another process writes the repository's index.
@@ -4075,14 +4114,6 @@ local function watch_index(s)
       end
       -- Already read, as it is after a command of the session's own.
       if s.index_read and vim.deep_equal(index_stamp(s), s.index_read) then
-        return
-      end
-      -- Every other trigger fires at a break in what the user is doing. This one
-      -- fires whenever another process happens to write, so it has to find the
-      -- break itself: a redraw during a visual selection would take the lines
-      -- being staged out from under the command about to stage them. Dropping
-      -- the refresh costs nothing, since finishing that command redraws anyway.
-      if vim.fn.mode() ~= 'n' then
         return
       end
       M.refresh(s, { auto = true })
@@ -4213,7 +4244,6 @@ function M.open()
     uncommitted = {},
     entries = {},
     files_notice = list.LOADING_NOTICE,
-    reads = 0,
     commits = {},
     generation = 0,
     details = {},
@@ -4227,6 +4257,13 @@ function M.open()
     layer = config.values.shown_changes,
     has_head = false,
   }
+  s.auto = auto_refresh.new(function()
+    -- Wait for a read under way rather than replace it, because it may have an
+    -- error to report or a commit to follow.
+    return M.current() == s and not in_use(s) and not busy(s) and not s.reading
+  end, function()
+    read_status(s, false, true)
+  end)
   s.commits = read_commits(s)
   reread_refs(s)
   name_buffers(s)
@@ -4319,6 +4356,17 @@ function M.open()
       if not vim.api.nvim_tabpage_is_valid(s.tab) then
         teardown(s)
       end
+    end,
+  })
+  vim.api.nvim_create_autocmd('ModeChanged', {
+    group = group,
+    pattern = '*:n',
+    callback = function()
+      -- Wait for the command ending a visual selection, because it may be about
+      -- to stage the lines selected.
+      vim.schedule(function()
+        s.auto:retry()
+      end)
     end,
   })
   -- Shares rather than sizes, so the sidebar keeps its proportions as the

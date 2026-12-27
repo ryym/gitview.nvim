@@ -192,25 +192,181 @@ test('session: refreshing picks up changes made since', function()
   end)
 end)
 
+--- Wait for the files pane to list `want`.
+--- @param s gitview.Session
+--- @param want string[]
+local function wait_rows(s, want)
+  vim.wait(2000, function()
+    return vim.deep_equal(rows(s), want)
+  end)
+  eq(want, rows(s))
+end
+
+--- Count the reads of the status while `fn` runs.
+--- @param fn fun(count: fun(): integer)
+local function counting_reads(fn)
+  local status = require('gitview.status')
+  local real, n = status.list, 0
+  status.list = function(...)
+    n = n + 1
+    return real(...)
+  end
+  local ok, err = pcall(fn, function()
+    return n
+  end)
+  status.list = real
+  assert(ok, err)
+end
+
+--- Refresh automatically, once enough time has passed since the last read for it
+--- not to be put off, and wait for the result.
+--- @param s gitview.Session
+local function refresh_auto(s)
+  vim.wait(350)
+  session.refresh(s, { auto = true })
+  settle(s)
+end
+
 test('session: an automatic refresh picks up changes made since', function()
   with_session(base, function(s, repo)
     repo.write('third.txt', { 'more' })
-    session.refresh(s, { auto = true })
-    settle(s)
+    refresh_auto(s)
     eq({ 'edit.txt', 'loose.txt', 'third.txt' }, rows(s))
   end)
 end)
 
 -- `TabEnter` fires on every move between tab pages, so an automatic refresh has
 -- to be cheap to trigger. What the user asks for is never held back.
-test('session: an automatic refresh is throttled and a manual one is not', function()
+test('session: automatic refreshes in a row are put off into one, and a manual one is not', function()
   with_session(base, function(s, repo)
-    session.refresh(s, { auto = true })
-    settle(s)
+    counting_reads(function(count)
+      session.refresh(s)
+      settle(s)
+      repo.write('third.txt', { 'more' })
+      for _ = 1, 3 do
+        session.refresh(s, { auto = true })
+      end
+      eq(1, count())
+      wait_rows(s, { 'edit.txt', 'loose.txt', 'third.txt' })
+      vim.wait(400)
+      eq(2, count())
+
+      session.refresh(s)
+      settle(s)
+      repo.write('fourth.txt', { 'more' })
+      session.refresh(s, { auto = true })
+      session.refresh(s)
+      settle(s)
+      eq({ 'edit.txt', 'fourth.txt', 'loose.txt', 'third.txt' }, rows(s))
+      vim.wait(400)
+      eq(4, count())
+    end)
+  end)
+end)
+
+test('session: a refresh due during a visual selection runs once it ends', function()
+  with_session(base, function(s, repo)
+    vim.api.nvim_set_current_win(s.diff_win)
+    for _, leave in ipairs({ '<Esc>', 'y' }) do
+      vim.wait(350)
+      vim.api.nvim_feedkeys('V', 'nx!', false)
+      eq('V', vim.fn.mode())
+      local before = rows(s)
+      local name = leave == 'y' and 'y.txt' or 'x.txt'
+      repo.write(name, { 'more' })
+      session.refresh(s, { auto = true })
+      vim.wait(400)
+      eq(before, rows(s))
+      vim.api.nvim_feedkeys(vim.keycode(leave), 'nx', false)
+      vim.list_extend(before, { name })
+      wait_rows(s, before)
+    end
+  end)
+end)
+
+test('session: a visual selection begun during an automatic read is left alone until it ends', function()
+  with_session(base, function(s, repo)
+    vim.api.nvim_set_current_win(s.diff_win)
+    vim.wait(350)
     repo.write('third.txt', { 'more' })
     session.refresh(s, { auto = true })
+    assert(s.reading)
+    vim.api.nvim_feedkeys('V', 'nx!', false)
     settle(s)
     eq({ 'edit.txt', 'loose.txt' }, rows(s))
+    vim.api.nvim_feedkeys(vim.keycode('<Esc>'), 'nx', false)
+    wait_rows(s, { 'edit.txt', 'loose.txt', 'third.txt' })
+  end)
+end)
+
+test('session: an automatic refresh leaves a read under way to report its error, and runs after it', function()
+  with_session(base, function(s, repo)
+    local git, status = require('gitview.git'), require('gitview.status')
+    local real, notify = status.list, vim.notify
+    local messages, calls = {}, 0
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+    status.list = function(root)
+      calls = calls + 1
+      if calls == 1 then
+        git.run({ 'sleep', '0.5' }, root)
+        return nil, { what = 'git status', stderr = 'boom' }
+      end
+      return real(root)
+    end
+    local ok, err = pcall(function()
+      repo.write('third.txt', { 'more' })
+      session.refresh(s)
+      vim.wait(350)
+      session.refresh(s, { auto = true })
+      wait_rows(s, { 'edit.txt', 'loose.txt', 'third.txt' })
+    end)
+    status.list, vim.notify = real, notify
+    assert(ok, err)
+    eq(1, #messages)
+    assert(messages[1]:find('boom', 1, true), messages[1])
+    eq(2, calls)
+  end)
+end)
+
+test('session: an automatic refresh runs while a terminal is typed in', function()
+  with_session(base, function(s, repo)
+    local mode = vim.fn.mode
+    vim.fn.mode = function()
+      return 't'
+    end
+    local ok, err = pcall(function()
+      repo.write('third.txt', { 'more' })
+      refresh_auto(s)
+    end)
+    vim.fn.mode = mode
+    assert(ok, err)
+    eq({ 'edit.txt', 'loose.txt', 'third.txt' }, rows(s))
+  end)
+end)
+
+test('session: an error while the status is read is reported and leaves the session usable', function()
+  with_session(base, function(s, repo)
+    local status = require('gitview.status')
+    local real, notify = status.list, vim.notify
+    local messages = {}
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+    status.list = function(root)
+      require('gitview.git').has_head(root)
+      error('boom')
+    end
+    local ok, err = pcall(function()
+      session.refresh(s)
+      settle(s)
+    end)
+    status.list, vim.notify = real, notify
+    assert(ok, err)
+    eq(1, #messages)
+    assert(messages[1]:find('boom', 1, true), messages[1])
+    repo.write('third.txt', { 'more' })
     session.refresh(s)
     settle(s)
     eq({ 'edit.txt', 'loose.txt', 'third.txt' }, rows(s))
@@ -270,8 +426,7 @@ test('session: only a manual refresh reports a git failure', function()
       messages[#messages + 1] = msg
     end
     local ok, err = pcall(function()
-      session.refresh(s, { auto = true })
-      settle(s)
+      refresh_auto(s)
       eq({}, messages)
       session.refresh(s)
       settle(s)
@@ -900,14 +1055,15 @@ test('session: only an index written by someone else is read again', function()
     vim.wait(100) -- for the watcher to have seen the index as it is
     session.select(s, 1)
     press(s, 's')
-    local reads = s.reads
-    eq(false, vim.wait(1500, function()
-      return s.reads > reads
-    end), 'what the session wrote was read twice')
-    repo.git('add', 'loose.txt')
-    assert(vim.wait(5000, function()
-      return s.reads > reads
-    end), 'the write was not noticed')
+    counting_reads(function(count)
+      eq(false, vim.wait(1500, function()
+        return count() > 0
+      end), 'what the session wrote was read twice')
+      repo.git('add', 'loose.txt')
+      assert(vim.wait(5000, function()
+        return count() > 0
+      end), 'the write was not noticed')
+    end)
     settle(s)
   end)
 end)
@@ -2826,8 +2982,7 @@ test('session: an automatic refresh redraws a range ending at the working tree',
     session.show_selected(s)
     assert(table.concat(diff_rows(s), '\n'):find('return 3', 1, true))
     repo.write('a.lua', { 'return 4' })
-    session.refresh(s, { auto = true })
-    settle(s)
+    refresh_auto(s)
     local text = table.concat(diff_rows(s), '\n')
     assert(text:find('return 4', 1, true), text)
   end)
@@ -2859,8 +3014,7 @@ test('session: a range from a clean working tree picks up later edits', function
     session.show_selected(s)
     assert(table.concat(diff_rows(s), '\n'):find('return 2', 1, true))
     repo.write('a.lua', { 'return 3' })
-    session.refresh(s, { auto = true })
-    settle(s)
+    refresh_auto(s)
     local text = table.concat(diff_rows(s), '\n')
     assert(text:find('return 3', 1, true), text)
   end)
@@ -4527,5 +4681,89 @@ test('rows are not unstaged from a view read before a commit', function()
     eq(true, session.apply_to_rows(s, 'unstage', 1, vim.api.nvim_buf_line_count(s.diff_buf)))
     eq(' M f.txt\n', repo.git('status', '--short'))
     settle(s)
+  end)
+end)
+
+test('session: a commit being read is drawn though a refresh moves its row meanwhile', function()
+  with_session(described_history, function(s, repo)
+    local git = require('gitview.git')
+    local real, held = git.commit_detail, false
+    git.commit_detail = function(...)
+      if not held then
+        held = true
+        git.run({ 'sleep', '1' }, repo.root)
+      end
+      return real(...)
+    end
+    local ok, err = pcall(function()
+      land_on(s, { kind = 'commit', index = 2 })
+      assert(vim.wait(2000, function()
+        return held
+      end))
+      repo.git('commit', '-q', '--allow-empty', '-m', 'third')
+      refresh_auto(s)
+      eq({ kind = 'commit', index = 3 }, s.selected)
+      assert(vim.tbl_contains(diff_rows(s), '(loading…)'))
+      wait_read(s)
+    end)
+    git.commit_detail = real
+    assert(ok, err)
+    eq('first', diff_rows(s)[1])
+    assert(not vim.tbl_contains(diff_rows(s), '(loading…)'), table.concat(diff_rows(s), '\n'))
+  end)
+end)
+
+test('session: an error while a view is read is reported in its place', function()
+  with_session(described_history, function(s, repo)
+    local git = require('gitview.git')
+    local real, notify = git.commit_detail, vim.notify
+    local messages = {}
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+    git.commit_detail = function()
+      git.has_head(repo.root)
+      error('boom')
+    end
+    local ok, err = pcall(function()
+      land_on(s, { kind = 'commit', index = 1 })
+      wait_read(s)
+    end)
+    git.commit_detail, vim.notify = real, notify
+    assert(ok, err)
+    eq(1, #messages)
+    assert(messages[1]:find('boom', 1, true), messages[1])
+    eq({ '(could not be read)' }, diff_rows(s))
+    land_on(s, { kind = 'commit', index = 2 })
+    wait_shown(s, 'first')
+  end)
+end)
+
+test('session: a file moved to right after a discard opens where it was left', function()
+  local lines = {}
+  for i = 1, 60 do
+    lines[i] = 'line ' .. i
+  end
+  with_session(function(repo)
+    repo.write('a.txt', { 'one', 'two' })
+    repo.write('b.txt', lines)
+    repo.commit('init')
+    repo.write('a.txt', { 'ONE', 'two' })
+    for i = 5, 55, 5 do
+      lines[i] = 'changed ' .. i
+    end
+    repo.write('b.txt', lines)
+  end, function(s)
+    session.select(s, 2)
+    put_cursor(s, changed_row(s, 'changed 40'))
+    local left = vim.api.nvim_win_get_cursor(s.diff_win)[1]
+    session.select(s, 1)
+    local row = changed_row(s, 'ONE')
+    session.discard_rows(s, row - 1, row)
+    session.select(s, 2)
+    eq(left, vim.api.nvim_win_get_cursor(s.diff_win)[1])
+    settle(s)
+    eq('b.txt', s.entries[selected(s)].path)
+    eq(left, vim.api.nvim_win_get_cursor(s.diff_win)[1])
   end)
 end)

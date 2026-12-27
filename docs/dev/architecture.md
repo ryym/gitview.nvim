@@ -24,6 +24,7 @@ everything around it is drawn or concealed.
 | `init`, `command`, `config` | The entry points and the configuration                 |
 | `actions`, `keymaps`        | What keys can do, and which keys do it                 |
 | `ui/session`                | One tab page's state, and redrawing it                 |
+| `ui/auto_refresh`           | When a refresh nobody asked for runs                   |
 | `ui/list`, `tree`           | A sidebar pane and its rows                            |
 | `diff/`                     | Turning versions of files into a drawn view            |
 | `git`, `status`             | Every subprocess, and what is uncommitted              |
@@ -141,8 +142,11 @@ account for it:
 - **A list that no longer names the selected commit is held back** until the cursor leaves that
   commit, since the selection follows the row and another commit would take it.
 - **The files pane is allowed to drift.** A file that left the list has nothing left to show.
-- **A refresh during a visual selection is dropped**, as it would take away the lines about to be
-  staged. Finishing that command re-reads anyway.
+- **A refresh during a visual selection waits for its end**, as it would take away the lines about to be
+  staged.
+
+An automatic refresh that cannot run at once is put off, never dropped: nothing else may come to make
+up for it.
 
 While an autosquash or a commit runs, the status, the log and the refs are not read and nothing is
 staged, whatever asks, until it ends:
