@@ -4713,6 +4713,71 @@ test('session: a commit being read is drawn though a refresh moves its row meanw
   end)
 end)
 
+test('session: a range being read keeps its note though a refresh moves its rows', function()
+  with_session(forked_history, function(s, repo)
+    local source = require('gitview.diff.source')
+    local git = require('gitview.git')
+    -- 2 and 3 are the two branch tips
+    s.mark = s.commits[2].sha
+    local real, held = source.for_range, false
+    source.for_range = function(...)
+      held = true
+      git.run({ 'sleep', '1' }, repo.root)
+      return real(...)
+    end
+    local ok, err = pcall(function()
+      land_on(s, { kind = 'commit', index = 3 })
+      assert(vim.wait(2000, function()
+        return held
+      end))
+      repo.git('commit', '-q', '--allow-empty', '-m', 'newest')
+      refresh_auto(s)
+      eq({ kind = 'commit', index = 4 }, s.selected)
+      wait_read(s)
+    end)
+    source.for_range = real
+    assert(ok, err)
+    assert(diff_winbar(s):find('diverged', 1, true), diff_winbar(s))
+  end)
+end)
+
+for _, moment in ipairs({ 'while it is read', 'once it is drawn' }) do
+  test('session: a range whose mark a refresh drops ' .. moment .. ' gives way to the commit', function()
+    with_session(described_history, function(s, repo)
+      local source = require('gitview.diff.source')
+      local git = require('gitview.git')
+      s.mark = s.commits[1].sha
+      local real, held = source.for_range, false
+      source.for_range = function(...)
+        if moment == 'while it is read' and not held then
+          held = true
+          git.run({ 'sleep', '1' }, repo.root)
+        end
+        return real(...)
+      end
+      local ok, err = pcall(function()
+        land_on(s, { kind = 'commit', index = 2 })
+        if moment == 'while it is read' then
+          assert(vim.wait(2000, function()
+            return held
+          end))
+        else
+          wait_read(s)
+          assert(diff_winbar(s):find('^..', 1, true), diff_winbar(s))
+        end
+        repo.git('commit', '-q', '--amend', '-m', 'amended')
+        refresh_auto(s)
+        eq(nil, s.mark)
+        wait_read(s)
+      end)
+      source.for_range = real
+      assert(ok, err)
+      assert(not diff_winbar(s):find('^..', 1, true), diff_winbar(s))
+      eq('first', diff_rows(s)[1])
+    end)
+  end)
+end
+
 test('session: an error while a view is read is reported in its place', function()
   with_session(described_history, function(s, repo)
     local git = require('gitview.git')
