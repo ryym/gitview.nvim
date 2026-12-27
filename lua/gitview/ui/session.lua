@@ -4177,13 +4177,16 @@ function M.open()
   end
   set_hooks()
   local origin = vim.api.nvim_get_current_tabpage()
-  vim.cmd.tabnew()
+  local files_buf = list.create_buffer()
+  -- Open the tab page on the list rather than with `:tabnew`, because that
+  -- would leave an empty buffer behind.
+  vim.cmd(('tab sbuffer %d'):format(files_buf))
   local s = { --- @type gitview.Session
     tab = vim.api.nvim_get_current_tabpage(),
     root = root,
     origin = origin,
     files_win = vim.api.nvim_get_current_win(),
-    files_buf = list.create_buffer(),
+    files_buf = files_buf,
     commits_buf = list.create_buffer(),
     diff_buf = render.create_buffer(),
     uncommitted = {},
@@ -4212,7 +4215,6 @@ function M.open()
   s.commits = read_commits(s)
   reread_refs(s)
   name_buffers(s)
-  vim.api.nvim_win_set_buf(s.files_win, s.files_buf)
   -- Explicit sides, rather than `:vsplit` and `:split`, which follow
   -- 'splitright' and 'splitbelow'.
   s.diff_win = vim.api.nvim_open_win(s.diff_buf, false, {

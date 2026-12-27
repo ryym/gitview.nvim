@@ -802,6 +802,21 @@ local function resize(columns)
   vim.api.nvim_exec_autocmds('VimResized', {})
 end
 
+test('session: no buffer is left behind once closed', function()
+  helpers.with_repo(function(repo)
+    repo.write('a.txt', { 'one' })
+    repo.commit('init')
+    local previous = vim.fn.getcwd()
+    vim.cmd.lcd(repo.root)
+    local before = vim.fn.getbufinfo({ buflisted = 1 })
+    local s = assert(session.open())
+    settle(s)
+    session.close(s)
+    vim.cmd.lcd(previous)
+    eq(#before, #vim.fn.getbufinfo({ buflisted = 1 }))
+  end)
+end)
+
 --- Run `fn` with the sidebar's shares changed, putting back the screen and the
 --- config afterwards.
 --- @param opts gitview.Config
