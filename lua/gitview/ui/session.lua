@@ -81,8 +81,7 @@ local M = {}
 --- @field selected gitview.ListTarget? what the diff pane is showing
 --- @field shown gitview.SelectionId? what it is currently showing, so that
 ---        redrawing the same thing can keep the scroll position
---- @field shown_key string? `shown` and what it is compared in; see
----        `position_key`
+--- @field shown_key string? `shown` and what it is compared in; see `view_key`
 --- @field drawn {key:string, view:gitview.View}? the view last drawn for
 ---        `shown_key`, while the diff pane still holds it
 --- @field restoring boolean? whether the next view drawn is the first one of
@@ -92,15 +91,14 @@ local M = {}
 --- @field from_top boolean? whether the next thing shown starts at the top
 ---        wherever it was last left
 --- @field positions table<string, gitview.Position> where the diff pane was
----        last left on each thing shown, by `position_key`
+---        last left on each thing shown, by `view_key`
 --- @field focused gitview.Focused[] the last two things the diff pane showed
 ---        while focused, the latest first; see `note_focused`
 --- @field generation integer bumped whenever the diff pane is to be drawn anew, so
 ---        that a view read in the background can tell whether it is still wanted
---- @field pending {generation:integer, span:gitview.PerfSpan}? the view waiting
----        to be read in the background; see `read_pending`
---- @field loading {generation:integer, span:gitview.PerfSpan}? the view being read
----        in the background
+--- @field pending gitview.ViewRead? the view waiting to be read in the background;
+---        see `read_pending`
+--- @field loading gitview.ViewRead? the view being read in the background
 --- @field has_head boolean whether the repository has a commit; re-read on refresh
 --- @field commits_stale boolean? whether `commits` is a list `git log` no longer
 ---        agrees with, held open because the cursor is on a commit it dropped
@@ -150,6 +148,24 @@ local M = {}
 --- @field amending {full_sha:string, sha:string}? the commit an amend rewrites;
 ---        nil for a new commit
 --- @field back integer the window the message window was opened from
+
+--- A view to be read in the background.
+--- @class gitview.ViewRead
+--- @field generation integer the session's when the view was asked for
+--- @field span gitview.PerfSpan
+--- @field read fun(): fun() reads the view and returns what draws it
+
+--- What a row of the commits pane compares, told when the row's view is asked for.
+--- A mark or a list that changes while the view is read does not affect it.
+--- @class gitview.Comparison
+--- @field label string
+--- @field range gitview.Range? nil with a `commit`, a merge whose range and note
+---        `settle` has yet to fill in; nil without one, the working tree on its
+---        own, which is the uncommitted changes rather than a range
+--- @field commit gitview.Commit? the commit compared on its own; nil for the
+---        working tree and for a range chosen with the mark
+--- @field first string? the sha of the oldest commit compared
+--- @field note string? what to say in the winbar beyond what is compared
 
 --- @class gitview.Committing
 --- @field text string the message
@@ -418,13 +434,13 @@ end
 ---        view that has changed since
 --- @field text string the text of the line the cursor was on
 
---- What a position in the diff pane is kept under: what is selected, and what it
---- is compared in. A commit shows another range once a commit is marked, and a
+--- What tells one view in the diff pane from another: what is selected, and what
+--- it is compared in. A commit shows another range once a commit is marked, and a
 --- file of a range is only that file in that range, and in the list it is in.
 --- @param s gitview.Session
 --- @param id gitview.SelectionId
 --- @return string
-local function position_key(s, id)
+local function view_key(s, id)
   local within = ''
   if id.kind == 'commit' or id.kind == 'worktree' then
     within = s.mark or ''
@@ -909,6 +925,13 @@ local function place_of(s, mark)
   return at
 end
 
+--- Where a row of the commits pane sits, as `place_of` tells it of a mark.
+--- @param target gitview.ListTarget a commit or the working tree
+--- @return integer
+local function place_of_row(target)
+  return target.kind == 'worktree' and 0 or target.index
+end
+
 --- The two ends of a range chosen with the mark, or nothing when the cursor
 --- shows one thing on its own: there is no mark, or the cursor is on it.
 ---
@@ -923,7 +946,7 @@ end
 --- @return gitview.Commit? older
 --- @return gitview.Commit? newer nil for the working tree
 local function ends_of(s, target)
-  local here = target.kind == 'worktree' and 0 or target.index
+  local here = place_of_row(target)
   local at = place_of(s, s.mark)
   if not at or at == here then
     return nil, nil
@@ -932,7 +955,7 @@ local function ends_of(s, target)
 end
 
 --- Read what git merges a merge's parents to on its own, before anyone resolves
---- a conflict, once per merge: see `whole_range`.
+--- a conflict, once per merge: see `compare_commit`.
 --- @param s gitview.Session
 --- @param commit gitview.Commit a merge
 local function read_auto_merge(s, commit)
@@ -951,7 +974,24 @@ local function read_auto_merge(s, commit)
   s.auto_merges[commit.sha] = r or 'failed'
 end
 
---- What a commit on its own is compared with, and what to say of it.
+--- Compare a merge with its automatic merge, if that has been read.
+--- @param s gitview.Session
+--- @param c gitview.Comparison of a merge on its own
+local function use_auto_merge(s, c)
+  local commit = assert(c.commit)
+  local r = s.auto_merges[commit.sha]
+  if r == nil then
+    return
+  end
+  if type(r) == 'table' then
+    c.range = { old = r.tree, new = commit.sha }
+    return
+  end
+  c.range = git.commit_range(commit)
+  c.note = r and 'first parent (remerge failed)' or 'first parent'
+end
+
+--- What a commit on its own is compared with.
 ---
 --- A commit is compared with its parent, and a merge in the log with its first
 --- parent, as `git show` does: nothing there says which side it is to be read
@@ -960,63 +1000,52 @@ end
 --- what merged cleanly is left out and what was done by hand is shown. One git
 --- cannot merge so is compared with its first parent, and says so as in the
 --- log.
----
---- The automatic merge is read with git, which only a caller that may wait on
---- git asks for. Without it a merge whose automatic merge is not read yet has
---- no range to give.
 --- @param s gitview.Session
 --- @param commit gitview.Commit
---- @param may_read boolean? whether git may be run
---- @return gitview.Range? range
---- @return string? note
-local function whole_range(s, commit, may_read)
-  local first = git.commit_range(commit)
-  if #commit.parents < 2 then
-    return first
+--- @return gitview.Comparison
+local function compare_commit(s, commit)
+  local c = { --- @type gitview.Comparison
+    label = ('%s %s'):format(commit.sha, commit.subject),
+    commit = commit,
+    first = commit.sha,
+  }
+  if #commit.parents > 1 and s.listing == 'review' then
+    use_auto_merge(s, c)
+    return c
   end
-  if s.listing ~= 'review' then
-    return first, 'first parent'
+  c.range = git.commit_range(commit)
+  c.note = #commit.parents > 1 and 'first parent' or nil
+  return c
+end
+
+--- Tell the range of a comparison that takes git to tell, unless it is known.
+--- @param s gitview.Session
+--- @param c gitview.Comparison
+local function settle(s, c)
+  if c.commit and not c.range then
+    read_auto_merge(s, c.commit)
+    use_auto_merge(s, c)
   end
-  if may_read then
-    read_auto_merge(s, commit)
-  end
-  local r = s.auto_merges[commit.sha]
-  if r == nil then
-    return nil
-  end
-  if not r then
-    return first, 'first parent'
-  end
-  if r == 'failed' then
-    return first, 'first parent (remerge failed)'
-  end
-  return { old = r.tree, new = commit.sha }
 end
 
 --- What the commits pane compares, given the row under the cursor.
 ---
---- With no mark set that is the commit against its own first parent, or
---- everything uncommitted on the working-tree row. With one set it is every row
---- from the mark to the cursor, both included, as a selection reads: the range
---- starts at the older end's first parent, the parent a commit on its own is
---- compared with. The cursor on the mark is then that commit on its own, as it
---- would be with no mark at all.
----
+--- With no mark set that is the commit on its own, or everything uncommitted on
+--- the working-tree row. With one set it is every row from the mark to the
+--- cursor, both included, as a selection reads: the range starts at the older
+--- end's first parent. The cursor on the mark is then that commit on its own, as
+--- it would be with no mark at all.
 --- @param s gitview.Session
 --- @param target gitview.ListTarget a commit or the working tree
---- @param may_read boolean? whether git may be run; see `whole_range`
---- @return gitview.Range? range nil for the working tree on its own, which is
----         not a range but the uncommitted changes as the files pane has them,
----         and, unless `may_read`, for a merge `whole_range` has none for yet
---- @return string label
-local function range_of(s, target, may_read)
+--- @return gitview.Comparison? nil when the list has no such commit
+local function compare(s, target)
   local older, newer = ends_of(s, target)
   if not older then
     if target.kind == 'worktree' then
-      return nil, rev_of(s)
+      return { label = rev_of(s) }
     end
     local commit = s.commits[target.index]
-    return (whole_range(s, commit, may_read)), ('%s %s'):format(commit.sha, commit.subject)
+    return commit and compare_commit(s, commit)
   end
   local old = older.parents[1]
   if not old then
@@ -1027,25 +1056,27 @@ local function range_of(s, target, may_read)
     old = s.empty_tree
   end
   local new = newer and newer.sha or nil
-  -- `^..` rather than `..`: git's `a..b` leaves `a` out, and this has it in.
-  return { old = old, new = new }, ('%s^..%s'):format(older.sha, new or 'working tree')
-end
-
---- The commit a range chosen at `target` starts from the parent of: the older
---- end, or the commit on its own. Nil for the working tree on its own.
---- @param s gitview.Session
---- @param target gitview.ListTarget a commit or the working tree
---- @return string?
-local function first_of(s, target)
-  local older = ends_of(s, target)
-  if older then
-    return older.sha
+  local c = { --- @type gitview.Comparison
+    range = { old = old, new = new },
+    -- `^..` rather than `..`: git's `a..b` leaves `a` out, and this has it in.
+    label = ('%s^..%s'):format(older.sha, new or 'working tree'),
+    first = older.sha,
+  }
+  -- Say so of a merge in a range of the review's list, since the diff then holds
+  -- what it brought in from commits the list may leave out, those of the base.
+  if s.listing == 'review' then
+    local here, at = place_of_row(target), assert(place_of(s, s.mark))
+    for i = math.max(1, math.min(here, at)), math.max(here, at) do
+      if #s.commits[i].parents > 1 then
+        c.note = 'merge in range'
+        break
+      end
+    end
   end
-  local commit = target.kind == 'commit' and s.commits[target.index]
-  return commit and commit.sha or nil
+  return c
 end
 
---- What to say in the winbar about a range beyond what it compares.
+--- What to say in the winbar about a comparison beyond what it compares.
 ---
 --- `git diff` compares the two trees whatever their history, but across a fork
 --- the result also undoes whatever the other side did, which is not what "the
@@ -1054,38 +1085,21 @@ end
 --- ending there is asked about HEAD.
 ---
 --- @param s gitview.Session
---- @param range gitview.Range
---- @param target gitview.ListTarget the row under the cursor
+--- @param c gitview.Comparison settled
 --- @param read gitview.RangeRead the range's contents, which keep the answer
 --- @return string?
-local function range_note(s, range, target, read)
-  local older = ends_of(s, target)
-  if not older then
-    local commit = target.kind == 'commit' and s.commits[target.index] or nil
-    return commit and select(2, whole_range(s, commit)) or nil
+local function range_note(s, c, read)
+  if c.commit then
+    return c.note
   end
   -- The range starts at the older end's parent, so it holds the older end
   -- itself only when that is an ancestor of the newer one. Asked of the end
   -- rather than of where the range starts, and kept by it: two ends sharing a
   -- parent start the same range, yet only one of them may lie on the line.
-  if read.diverged[older.sha] == nil then
-    read.diverged[older.sha] = not git.is_ancestor(older.sha, range.new or 'HEAD', s.root)
+  if read.diverged[c.first] == nil then
+    read.diverged[c.first] = not git.is_ancestor(c.first, c.range.new or 'HEAD', s.root)
   end
-  if read.diverged[older.sha] then
-    return 'diverged'
-  end
-  -- Say so of a merge in a range of the review's list, since the diff then holds
-  -- what it brought in from commits the list may leave out, those of the base.
-  if s.listing == 'review' then
-    local here = target.kind == 'worktree' and 0 or target.index
-    local at = assert(place_of(s, s.mark))
-    for i = math.max(1, math.min(here, at)), math.max(here, at) do
-      if #s.commits[i].parents > 1 then
-        return 'merge in range'
-      end
-    end
-  end
-  return nil
+  return read.diverged[c.first] and 'diverged' or c.note
 end
 
 --- What a view of a range is built from, as read from git.
@@ -1275,47 +1289,31 @@ local function read_entries(s, entries)
   end
 end
 
---- Whether the commits pane shows this commit on its own, rather than as one
---- end of a range.
---- @param s gitview.Session
---- @param commit gitview.Commit?
---- @param range gitview.Range?
---- @return boolean
-local function is_whole_commit(s, commit, range)
-  return commit ~= nil and range ~= nil and vim.deep_equal(range, (whole_range(s, commit)))
-end
-
---- Read what the commits pane's cursor compares: one commit against its first
---- parent, the stretch between it and the mark, or on the working-tree row by
---- itself, everything uncommitted. Returned as `read_entries` returns it.
+--- Read what a row of the commits pane compares. Returned as `read_entries`
+--- returns it.
 ---
 --- A range is a two-version view: there is no index between the sides and so
 --- nothing to mark as staged, even when one side is the working tree.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a commit or the working tree
+--- @param c gitview.Comparison
 --- @return fun() draw
-local function read_commit(s, target)
-  local commit = target.kind == 'commit' and s.commits[target.index] or nil
-  if target.kind == 'commit' and not commit then
-    return function()
-      render.notice(s.diff_buf, list.EMPTY_NOTICE)
-    end
-  end
-  local range, label = range_of(s, target, true)
-  if not range then
+local function read_comparison(s, c)
+  settle(s, c)
+  if not c.range then
     return read_entries(s, s.entries)
   end
-  local read, err = read_range(s, range)
+  local label = c.label
+  local read, err = read_range(s, c.range)
   if not read then
     return function()
       util.git_error(err)
       render.notice(s.diff_buf, label .. '   (could not be read)')
     end
   end
-  local note = range_note(s, range, target, read)
+  local note = range_note(s, c, read)
   -- A range between two ends has no one message to show.
-  local detail = is_whole_commit(s, commit, range)
-    and perf.measure('detail', commit_detail, s, assert(commit), range)
+  local commit = c.commit
+  local detail = commit and perf.measure('detail', commit_detail, s, commit, c.range)
 
   return function()
     local view, left_out =
@@ -1419,77 +1417,71 @@ local function shows_many(target)
   return kind == 'commit' or kind == 'worktree' or kind == 'dir' or kind == 'commit_dir'
 end
 
---- Read what a row standing for many files shows: a commit or the working tree
---- in the commits pane, or a directory of either list. Returned as
---- `read_entries` returns it.
+--- Read a directory of either list. Returned as `read_entries` returns it.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a commit, the working tree or a directory
+--- @param target gitview.ListTarget a directory
 --- @return fun() draw
-local function read_many(s, target)
+local function read_dir(s, target)
   if target.kind == 'dir' then
     return read_entries(s, (files_in(s.entries, assert(target.path))))
   end
-  if target.kind == 'commit_dir' then
-    return read_scope_dir(s, target)
-  end
-  return read_commit(s, target)
+  return read_scope_dir(s, target)
 end
 
 --- What the diff pane says while a view is being read.
 local LOADING = '(loading…)'
 
---- Whether everything the view of `target` is built from has been read before,
---- so that it can be drawn without running git.
+--- Whether everything a directory's view is built from has been read before, so
+--- that it can be drawn without running git.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a commit, the working tree or a directory
+--- @param target gitview.ListTarget a directory
 --- @return boolean
-local function is_kept(s, target)
-  if target.kind == 'commit_dir' then
-    local scope = scope_of(s, target)
-    local key = scope and range_key(scope.range)
-    return key ~= nil and s.range_reads[key] ~= nil
-  end
-  local commit = target.kind == 'commit' and s.commits[target.index] or nil
-  if not commit then
-    return false
-  end
-  local range = range_of(s, target)
-  local key = range and range_key(range)
+local function is_dir_kept(s, target)
+  local scope = target.kind == 'commit_dir' and scope_of(s, target)
+  local key = scope and range_key(scope.range)
+  return key ~= nil and s.range_reads[key] ~= nil
+end
+
+--- As `is_dir_kept`, for the view of a comparison.
+--- @param s gitview.Session
+--- @param c gitview.Comparison
+--- @return boolean
+local function is_comparison_kept(s, c)
+  local key = c.range and range_key(c.range)
   local read = key and s.range_reads[key]
   if not read then
     return false
   end
-  if is_whole_commit(s, commit, range) then
-    return kept_detail(s, range) ~= nil
+  if c.commit then
+    return kept_detail(s, c.range) ~= nil
   end
-  local older = ends_of(s, target)
-  return older == nil or read.diverged[older.sha] ~= nil
+  return read.diverged[c.first] ~= nil
 end
 
---- Stand in for the view of a commit, the working tree or a directory until it
---- is read.
+--- What stands in for a directory's view until it is read.
+--- @param s gitview.Session
+--- @param target gitview.ListTarget a directory
+--- @return gitview.View
+local function dir_placeholder(s, target)
+  local scope = target.kind == 'commit_dir' and scope_of(s, target)
+  local label = target.kind == 'dir' and rev_of(s) or (scope and scope.label or '')
+  return vlib.placeholder(label, LOADING)
+end
+
+--- What stands in for the view of a comparison until it is read.
 ---
 --- A commit on its own gets its header straight away: in full when its message
 --- has been read before, and otherwise as much of it as the log already gave.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a commit, the working tree or a directory
-local function draw_loading(s, target)
-  if target.kind == 'dir' or target.kind == 'commit_dir' then
-    local scope = target.kind == 'commit_dir' and scope_of(s, target)
-    local label = target.kind == 'dir' and rev_of(s) or (scope and scope.label or '')
-    render.draw(s.diff_buf, vlib.placeholder(label, LOADING))
-    return
-  end
-  local commit = target.kind == 'commit' and s.commits[target.index] or nil
-  local range, label = range_of(s, target)
+--- @param c gitview.Comparison
+--- @return gitview.View
+local function comparison_placeholder(s, c)
   local header
-  -- Told by the ends rather than by the range, which a merge whose automatic
-  -- merge is not read yet has none of.
-  if commit and not ends_of(s, target) then
-    local detail = range and s.details[assert(range_key(range))]
-    header = detail and vlib.commit_header(detail, commit) or vlib.commit_summary(commit)
+  if c.commit then
+    local detail = c.range and s.details[assert(range_key(c.range))]
+    header = detail and vlib.commit_header(detail, c.commit) or vlib.commit_summary(c.commit)
   end
-  render.draw(s.diff_buf, vlib.placeholder(label, LOADING, header))
+  return vlib.placeholder(c.label, LOADING, header)
 end
 
 --- Whether a draw asked for at `generation` is still wanted: nothing has been
@@ -1524,11 +1516,8 @@ local function read_pending(s)
     job.span:finish({ dropped = true })
     return
   end
-  local target = assert(s.selected)
-  run_job(s, 'loading', job, function()
-    return read_many(s, target)
-  end, function(err, draw)
-    if s.pending or not is_wanted(s, job.generation) then
+  run_job(s, 'loading', job, job.read, function(err, draw)
+    if not is_wanted(s, job.generation) then
       job.span:finish({ dropped = true })
       read_pending(s)
       return
@@ -1545,15 +1534,6 @@ local function read_pending(s)
   end)
 end
 
---- Start over with the view being read in the background, if there is one still
---- wanted. The lists have been redrawn, and its row may have moved.
---- @param s gitview.Session
-local function reload_view(s)
-  if s.loading and s.loading.generation == s.generation and not s.pending then
-    s.pending = { generation = s.generation, span = perf.start('select', { reloaded = true }) }
-  end
-end
-
 --- Draw a commit, or a directory of one, read before on the next turn of the
 --- event loop, if it is still selected by then.
 ---
@@ -1564,29 +1544,31 @@ end
 --- the draw stale. No placeholder is drawn: the view takes a moment at most,
 --- and a placeholder would only blink before it.
 --- @param s gitview.Session
+--- @param read fun(): fun()
 --- @param span gitview.PerfSpan
-local function draw_kept(s, span)
+local function draw_kept(s, read, span)
   local generation = s.generation
   vim.defer_fn(function()
     if not is_wanted(s, generation) then
       span:finish({ kept = true, dropped = true })
       return
     end
-    read_many(s, assert(s.selected))()
+    read()()
     span:finish({ kept = true })
   end, 0)
 end
 
 --- Read a view in the background behind a placeholder drawn at once.
 --- @param s gitview.Session
---- @param target gitview.ListTarget a commit, the working tree or a directory
+--- @param placeholder gitview.View
+--- @param read fun(): fun()
 --- @param span gitview.PerfSpan finished once the view is drawn or found stale
-local function read_behind_placeholder(s, target, span)
-  draw_loading(s, target)
+local function read_behind_placeholder(s, placeholder, read, span)
+  render.draw(s.diff_buf, placeholder)
   if s.pending then
     s.pending.span:finish({ dropped = true })
   end
-  s.pending = { generation = s.generation, span = span }
+  s.pending = { generation = s.generation, span = span, read = read }
   read_pending(s)
 end
 
@@ -1603,15 +1585,17 @@ local DIR_WAIT_MS = 100
 --- the view it had, which the selection no longer names, so nothing done in it
 --- reaches the file it shows.
 --- @param s gitview.Session
+--- @param target gitview.ListTarget a directory
+--- @param read fun(): fun()
 --- @param span gitview.PerfSpan
-local function read_dir_later(s, span)
+local function read_dir_later(s, target, read, span)
   local generation = s.generation
   vim.defer_fn(function()
     if not is_wanted(s, generation) then
       span:finish({ dropped = true })
       return
     end
-    read_behind_placeholder(s, assert(s.selected), span)
+    read_behind_placeholder(s, dir_placeholder(s, target), read, span)
   end, DIR_WAIT_MS)
 end
 
@@ -1623,19 +1607,36 @@ end
 --- @param span gitview.PerfSpan? given, the view is drawn in the background,
 ---        and the span is finished once it is drawn or found to be stale
 local function show_many(s, target, span)
-  if not span then
-    read_many(s, target)()
-    return
-  end
-  if is_kept(s, target) then
-    draw_kept(s, span)
-    return
-  end
+  local c, read, kept
   if target.kind == 'dir' or target.kind == 'commit_dir' then
-    read_dir_later(s, span)
-    return
+    kept = is_dir_kept(s, target)
+    read = function()
+      return read_dir(s, target)
+    end
+  else
+    c = compare(s, target)
+    if not c then
+      render.notice(s.diff_buf, list.EMPTY_NOTICE)
+      if span then
+        span:finish()
+      end
+      return
+    end
+    kept = is_comparison_kept(s, c)
+    read = function()
+      return read_comparison(s, c)
+    end
   end
-  read_behind_placeholder(s, target, span)
+
+  if not span then
+    read()()
+  elseif kept then
+    draw_kept(s, read, span)
+  elseif c then
+    read_behind_placeholder(s, comparison_placeholder(s, c), read, span)
+  else
+    read_dir_later(s, target, read, span)
+  end
 end
 
 --- Draw one file of a range.
@@ -1719,13 +1720,13 @@ function M.show_selected(s, keep_unchanged, span)
   -- refresh can move a file to another index while it goes on being the same
   -- file.
   local id = selection_id(s)
+  local key = id and view_key(s, id)
 
   -- A commit and a range are named by sha, so what they compare cannot have
   -- changed and the view already drawn still stands. Whatever reads the working
   -- tree is named by something that says nothing about the contents — a path,
   -- the working-tree row — and it has to be built again.
-  if keep_unchanged and id and not reads_worktree(s) and vim.deep_equal(id, s.shown) then
-    reload_view(s)
+  if keep_unchanged and key and not reads_worktree(s) and key == s.shown_key then
     return
   end
   s.generation = s.generation + 1
@@ -1753,7 +1754,7 @@ function M.show_selected(s, keep_unchanged, span)
     place_next(s, place.follow)
   end
   s.shown = id
-  s.shown_key = id and position_key(s, id)
+  s.shown_key = key
 
   local target = s.selected
   if not target then
@@ -2434,17 +2435,16 @@ end
 --- Replace the commits pane with the files a range changed, the cursor on the
 --- first of them.
 --- @param s gitview.Session
---- @param range gitview.Range
---- @param label string
+--- @param c gitview.Comparison of anything but the working tree on its own
 --- @param at string what backing out puts the cursor back on
---- @param first string? see `gitview.ListScope`
-local function look_into(s, range, label, at, first)
-  local changes, err = git.changed_between(range, s.root, untracked_paths(s))
+local function look_into(s, c, at)
+  settle(s, c)
+  local changes, err = git.changed_between(c.range, s.root, untracked_paths(s))
   if not changes then
-    util.git_error({ what = 'git diff ' .. label, stderr = err or '' })
+    util.git_error({ what = 'git diff ' .. c.label, stderr = err or '' })
     return
   end
-  s.scope = { range = range, label = label, at = at, first = first, changes = changes }
+  s.scope = { range = c.range, label = c.label, at = at, first = c.first, changes = changes }
   redraw_list(s, { kind = 'commit_file', index = 1 })
 end
 
@@ -2468,8 +2468,8 @@ function M.enter(s)
   if not target then
     return false
   end
-  local range, label = range_of(s, target, true)
-  if not range then
+  local c = assert(compare(s, target))
+  if target.kind == 'worktree' and not c.range then
     if s.review then
       util.info('the uncommitted files are not listed during a review')
       return true
@@ -2477,7 +2477,7 @@ function M.enter(s)
     vim.api.nvim_set_current_win(s.files_win)
     return true
   end
-  look_into(s, range, label, assert(at), first_of(s, target))
+  look_into(s, c, assert(at))
   return true
 end
 
@@ -2692,7 +2692,8 @@ function M.start_review(s)
   if not target then
     return false
   end
-  local range, label = range_of(s, target)
+  local c = assert(compare(s, target))
+  local range, label = c.range, c.label
   if not range then
     local head = git.head(s.root)
     if not head then
@@ -2700,7 +2701,7 @@ function M.start_review(s)
     end
     range, label = { old = head.full_sha }, head.sha .. '..working tree'
   end
-  begin_review(s, range, label, first_of(s, target))
+  begin_review(s, range, label, c.first)
   return true
 end
 
@@ -2875,18 +2876,17 @@ end
 
 --- Where the commit being looked into sits in the list, or nothing when the
 --- scope is a range of several, which has no one place to step from.
----
---- Whether it is a range is read from what the scope compares rather than from
---- the mark, which `<Esc>` can clear while the scope stands.
 --- @param s gitview.Session
 --- @param scope gitview.ListScope
 --- @return integer?
 local function scope_place(s, scope)
-  local commit, at = commit_by_sha(s, scope.at)
-  if is_whole_commit(s, commit, scope.range) then
-    return at
+  -- Tell a range by its ends rather than by the mark, because `<Esc>` can clear
+  -- the mark while the scope stands.
+  if scope.first ~= scope.at or scope.range.new ~= scope.at then
+    return nil
   end
-  return nil
+  local _, at = commit_by_sha(s, scope.at)
+  return at
 end
 
 --- Show the row above or below the selected one in the commits list, as `j` and
@@ -2936,8 +2936,7 @@ function M.step_commit(s, dir)
 
   if scope then
     local commit = s.commits[to]
-    local label = ('%s %s'):format(commit.sha, commit.subject)
-    look_into(s, assert((whole_range(s, commit, true))), label, commit.sha, commit.sha)
+    look_into(s, compare_commit(s, commit), commit.sha)
     return
   end
   local target = to == 0 and { kind = 'worktree', index = 1 } or { kind = 'commit', index = to }
@@ -2951,7 +2950,7 @@ end
 --- Something the diff pane showed while the cursor was in it.
 --- @class gitview.Focused
 --- @field id gitview.SelectionId
---- @field key string `id` and what it was compared in; see `position_key`
+--- @field key string `id` and what it was compared in; see `view_key`
 
 --- Note what the diff pane shows as focused, for `show_last_focused` to go
 --- back to.
@@ -2990,7 +2989,7 @@ function M.show_last_focused(s)
   end
   local target = target_of_id(s, before.id)
   local win, buf = pane_of(s, before.id)
-  local row = target and position_key(s, before.id) == before.key and list.row_of(buf, target)
+  local row = target and view_key(s, before.id) == before.key and list.row_of(buf, target)
   if not row then
     -- Leave the commits pane on the list it was on, as a refusal should.
     if switched then
