@@ -4283,6 +4283,34 @@ test('session: the diff refuses to stage what its layer does not show', function
   end)
 end)
 
+test('session: the list refuses to change what its layer does not show', function()
+  with_tree_session(function(repo)
+    repo.write('src/a.lua', { 'one' })
+    repo.write('src/b.lua', { 'one' })
+    repo.commit('init')
+    for _, path in ipairs({ 'src/a.lua', 'src/b.lua' }) do
+      repo.write(path, { 'two' })
+      repo.git('add', path)
+      repo.write(path, { 'three' })
+    end
+  end, function(s, repo)
+    local before = repo.git('status', '--short')
+    local function refuses(message, op)
+      -- a directory, a file, and several rows
+      for _, range in ipairs({ { 2, 2 }, { 3, 3 }, { 3, 4 } }) do
+        eq({ 'gitview: ' .. message }, notified(function()
+          eq(true, session.apply_to_list_rows(s, op, range[1], range[2]))
+        end))
+      end
+    end
+    press(s, 'gs')
+    refuses('only staged changes are shown', 'stage')
+    press(s, 'gs')
+    refuses('only unstaged changes are shown', 'unstage')
+    eq(before, repo.git('status', '--short'))
+  end)
+end)
+
 -- Staging from a layer alone takes the rows out of it, so the cursor goes on to
 -- what is left rather than keeping a row that is now another line.
 test('session: staging from a layer alone moves on through the changes', function()
@@ -4349,14 +4377,16 @@ test("session: a directory's `s` in a layer alone takes only the files listed", 
     repo.commit('init')
     repo.write('src/a.lua', { 'two' })
     repo.git('add', 'src/a.lua')
-    repo.write('src/a.lua', { 'three' })
     repo.write('src/b.lua', { 'two' })
+    repo.git('add', 'src/b.lua')
+    repo.write('src/b.lua', { 'three' })
   end, function(s, repo)
     press(s, 'gs')
-    eq({ './', 'src/', 'src/a.lua' }, rows(s))
+    press(s, 'gs')
+    eq({ './', 'src/', 'src/b.lua' }, rows(s))
     files_cursor(s, 2)
     press(s, 's')
-    eq('M  src/a.lua\n M src/b.lua\n', repo.git('status', '--short'))
+    eq('M  src/a.lua\nM  src/b.lua\n', repo.git('status', '--short'))
   end)
 end)
 

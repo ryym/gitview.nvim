@@ -3318,19 +3318,36 @@ local function wait_for_read(s)
   return true
 end
 
---- The files that rows of the files pane stand for, those of a directory being
---- the ones the list shows under it.
+--- Say why nothing can be moved the way `op` asks, if the layer
+--- shown is the one it would move rows into: unstaged alone has nothing staged
+--- to unstage, and staged alone nothing to stage or discard.
+--- @param s gitview.Session
+--- @param op gitview.RowOp
+--- @return boolean refused
+local function refuses_layer(s, op)
+  local shown = op == 'unstage' and 'unstaged' or 'staged'
+  if s.layer ~= shown then
+    return false
+  end
+  util.info(('only %s changes are shown'):format(shown))
+  return true
+end
+
+--- The files that rows of the files pane stand for, when `op` can be done to
+--- them, saying why when it cannot. Those of a directory are the ones the list
+--- shows under it.
 --- @param s gitview.Session
 --- @param first integer 1-based
 --- @param last integer inclusive
 --- @param op gitview.RowOp
---- @return gitview.StatusEntry[]? entries nil when refused during a review
-local function entries_at(s, first, last, op)
+--- @return gitview.StatusEntry[]? entries
+--- @return boolean refused whether a message was given
+local function files_for_rows(s, first, last, op)
   local entries, seen = {}, {}
   for row = first, last do
     local t = list.target_at(s.files_buf, row)
     if refuses_review(t, op) then
-      return nil
+      return nil, true
     end
     local found = {}
     if t and t.kind == 'file' then
@@ -3347,10 +3364,16 @@ local function entries_at(s, first, last, op)
       end
     end
   end
-  return entries
+  if #entries == 0 then
+    return nil, false
+  end
+  if wait_for_read(s) or refuses_layer(s, op) then
+    return nil, true
+  end
+  return entries, false
 end
 
---- What to call the files `entries_at` finds.
+--- What to call the files `files_for_rows` finds.
 --- @param s gitview.Session
 --- @param first integer 1-based
 --- @param last integer inclusive
@@ -3379,15 +3402,9 @@ end
 --- @param last integer inclusive
 --- @return boolean handled false when the rows stand for no file
 function M.apply_to_list_rows(s, op, first, last)
-  local entries = entries_at(s, first, last, op)
+  local entries, refused = files_for_rows(s, first, last, op)
   if not entries then
-    return true
-  end
-  if #entries == 0 then
-    return false
-  end
-  if wait_for_read(s) then
-    return true
+    return refused
   end
   local name, one_file = name_at(s, first, last)
   local action, why
@@ -3413,21 +3430,6 @@ function M.apply_to_list_rows(s, op, first, last)
   return true
 end
 
---- Say why nothing can be moved the way `op` asks, if the layer
---- shown is the one it would move rows into: unstaged alone has nothing staged
---- to unstage, and staged alone nothing to stage or discard.
---- @param s gitview.Session
---- @param op gitview.RowOp
---- @return boolean refused
-local function refuses_layer(s, op)
-  local shown = op == 'unstage' and 'unstaged' or 'staged'
-  if s.layer ~= shown then
-    return false
-  end
-  util.info(('only %s changes are shown'):format(shown))
-  return true
-end
-
 --- Discard the unstaged changes of the files under the rows `first` to `last` of
 --- the files pane, then redraw.
 --- @param s gitview.Session
@@ -3435,15 +3437,9 @@ end
 --- @param last integer inclusive
 --- @return boolean handled false when the rows stand for no file
 function M.discard_list_rows(s, first, last)
-  local entries = entries_at(s, first, last, 'discard')
+  local entries, refused = files_for_rows(s, first, last, 'discard')
   if not entries then
-    return true
-  end
-  if #entries == 0 then
-    return false
-  end
-  if wait_for_read(s) or refuses_layer(s, 'discard') then
-    return true
+    return refused
   end
   local wanted, why = discard.targets(entries, (name_at(s, first, last)), s.root)
   if not wanted then
