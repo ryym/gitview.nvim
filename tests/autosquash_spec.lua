@@ -13,33 +13,7 @@ local function settle(s)
   assert(done, 'the autosquash or the status read never ended')
 end
 
---- Open a session against a fresh repository, run `fn`, then close it.
---- @param setup fun(repo: gitview.TestRepo)
---- @param fn fun(s: gitview.Session, repo: gitview.TestRepo)
-local function with_session(setup, fn)
-  helpers.with_repo(function(repo)
-    setup(repo)
-    local previous = vim.fn.getcwd()
-    vim.cmd.lcd(repo.root)
-    local s = session.open()
-    local ok, err = pcall(function()
-      assert(s, 'no session opened')
-      settle(s)
-      fn(s, repo)
-      settle(s)
-      vim.wait(5000, function()
-        return not s.loading and not s.pending
-      end)
-    end)
-    if s and vim.api.nvim_tabpage_is_valid(s.tab) then
-      session.close(s)
-    end
-    vim.cmd.lcd(previous)
-    if not ok then
-      error(err, 0)
-    end
-  end)
-end
+local with_session = helpers.with_session
 
 --- What `fn` said through `vim.notify`, without the prefix, once the session
 --- has settled after it: an autosquash says what came of it when it ends.

@@ -4,45 +4,7 @@ local helpers = dofile('tests/helpers.lua')
 
 local test, eq = _G.test, _G.eq
 
---- Wait for the status being read in the background to be drawn.
---- @param s gitview.Session
-local function settle(s)
-  local done = vim.wait(5000, function()
-    return not s.reading
-  end)
-  assert(done, 'the status was never read')
-end
-
---- Open a session against a fresh repository, run `fn`, then close it.
----
---- `:lcd` into the repository is what makes the session find it, the same way
---- `:Gitview` does when the current buffer has no file.
---- @param setup fun(repo: gitview.TestRepo)
---- @param fn fun(s: gitview.Session, repo: gitview.TestRepo)
---- @param opts? {unsettled?:boolean} `unsettled` to start `fn` while the status
----        is still being read, rather than once it has been drawn
-local function with_session(setup, fn, opts)
-  helpers.with_repo(function(repo)
-    setup(repo)
-    local previous = vim.fn.getcwd()
-    vim.cmd.lcd(repo.root)
-    local s = session.open()
-    local ok, err = pcall(function()
-      assert(s, 'no session opened')
-      if not (opts and opts.unsettled) then
-        settle(s)
-      end
-      fn(s, repo)
-    end)
-    if s and vim.api.nvim_tabpage_is_valid(s.tab) then
-      session.close(s)
-    end
-    vim.cmd.lcd(previous)
-    if not ok then
-      error(err, 0)
-    end
-  end)
-end
+local settle, with_session = helpers.settle, helpers.with_session
 
 --- The files pane. The commits pane below it has tests of its own.
 --- @param s gitview.Session

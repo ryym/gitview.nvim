@@ -8,40 +8,7 @@ local helpers = dofile('tests/helpers.lua')
 
 local test, eq = _G.test, _G.eq
 
---- @param s gitview.Session
-local function settle(s)
-  local done = vim.wait(5000, function()
-    return not s.reading
-  end)
-  assert(done, 'the status was never read')
-end
-
---- Open a session against a fresh repository, run `fn`, then close it.
---- @param setup fun(repo: gitview.TestRepo)
---- @param fn fun(s: gitview.Session, repo: gitview.TestRepo)
-local function with_session(setup, fn)
-  helpers.with_repo(function(repo)
-    setup(repo)
-    local previous = vim.fn.getcwd()
-    vim.cmd.lcd(repo.root)
-    local s = session.open()
-    local ok, err = pcall(function()
-      assert(s, 'no session opened')
-      settle(s)
-      fn(s, repo)
-      vim.wait(5000, function()
-        return not s.loading and not s.pending
-      end)
-    end)
-    if s and vim.api.nvim_tabpage_is_valid(s.tab) then
-      session.close(s)
-    end
-    vim.cmd.lcd(previous)
-    if not ok then
-      error(err, 0)
-    end
-  end)
-end
+local settle, with_session = helpers.settle, helpers.with_session
 
 --- Two commits and an uncommitted edit.
 local function history(repo)

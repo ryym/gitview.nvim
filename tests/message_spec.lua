@@ -12,32 +12,20 @@ local function settle(s)
   assert(done, 'the status read or the commit never ended')
 end
 
+--- Run `fn` as `helpers.with_session` does, and end a commit it leaves running.
 --- @param setup fun(repo: gitview.TestRepo)
 --- @param fn fun(s: gitview.Session, repo: gitview.TestRepo)
 local function with_session(setup, fn)
-  helpers.with_repo(function(repo)
-    setup(repo)
-    local previous = vim.fn.getcwd()
-    vim.cmd.lcd(repo.root)
-    local s = session.open()
-    local ok, err = pcall(function()
-      assert(s, 'no session opened')
-      settle(s)
-      fn(s, repo)
-    end)
+  helpers.with_session(setup, function(s, repo)
+    local ok, err = pcall(fn, s, repo)
     local notify = vim.notify
     vim.notify = function() end
-    if s and s.committing then
+    if s.committing then
       require('gitview.git').terminate(s.committing.proc)
     end
-    if s then
-      settle(s)
-    end
-    if s and vim.api.nvim_tabpage_is_valid(s.tab) then
-      session.close(s)
-    end
+    settle(s)
+    session.close(s)
     vim.notify = notify
-    vim.cmd.lcd(previous)
     if not ok then
       error(err, 0)
     end

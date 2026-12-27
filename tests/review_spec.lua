@@ -6,15 +6,8 @@ local helpers = dofile('tests/helpers.lua')
 
 local test, eq = _G.test, _G.eq
 
---- @param s gitview.Session
-local function settle(s)
-  local done = vim.wait(5000, function()
-    return not s.reading
-  end)
-  assert(done, 'the status was never read')
-end
+local settle = helpers.settle
 
---- Open a session against a fresh repository, run `fn`, then close it.
 --- @param setup fun(repo: gitview.TestRepo)
 --- @param fn fun(s: gitview.Session, repo: gitview.TestRepo)
 --- @param opts? {tree?:boolean} `tree` to lay the lists out as trees
@@ -23,30 +16,11 @@ local function with_session(setup, fn, opts)
   if opts and opts.tree then
     config.values.file_list_style = 'tree'
   end
-  helpers.with_repo(function(repo)
-    setup(repo)
-    local previous = vim.fn.getcwd()
-    vim.cmd.lcd(repo.root)
-    local s = session.open()
-    local ok, err = pcall(function()
-      assert(s, 'no session opened')
-      settle(s)
-      fn(s, repo)
-      -- A view still being read would go on running git in a repository about
-      -- to be removed.
-      vim.wait(5000, function()
-        return not s.loading and not s.pending
-      end)
-    end)
-    if s and vim.api.nvim_tabpage_is_valid(s.tab) then
-      session.close(s)
-    end
-    vim.cmd.lcd(previous)
-    config.values.file_list_style = style
-    if not ok then
-      error(err, 0)
-    end
-  end)
+  local ok, err = pcall(helpers.with_session, setup, fn)
+  config.values.file_list_style = style
+  if not ok then
+    error(err, 0)
+  end
 end
 
 --- @param s gitview.Session

@@ -110,6 +110,60 @@ function M.with_non_repo(fn)
   end
 end
 
+--- Wait for the status being read in the background to be drawn.
+--- @param s gitview.Session
+function M.settle(s)
+  local done = vim.wait(5000, function()
+    return not s.reading
+  end)
+  assert(done, 'the status was never read')
+end
+
+--- Wait for everything a session runs in the background to end.
+--- @param s gitview.Session
+local function wait_idle(s)
+  local done = vim.wait(5000, function()
+    -- Leave out a view still to be read once closed, because it never is.
+    local pending = s.pending and vim.api.nvim_tabpage_is_valid(s.tab)
+    return not (s.reading or s.loading or pending or s.autosquash or s.committing)
+  end)
+  assert(done, 'the session never became idle')
+end
+
+--- Open a session against a fresh repository, run `fn`, then close it.
+---
+--- `:lcd` into the repository is what makes the session find it, the same way
+--- `:Gitview` does when the current buffer has no file.
+--- @param setup fun(repo: gitview.TestRepo)
+--- @param fn fun(s: gitview.Session, repo: gitview.TestRepo)
+--- @param opts? {unsettled?:boolean} `unsettled` to start `fn` while the status
+---        is still being read, rather than once it has been drawn
+function M.with_session(setup, fn, opts)
+  local session = require('gitview.ui.session')
+  M.with_repo(function(repo)
+    setup(repo)
+    local previous = vim.fn.getcwd()
+    vim.cmd.lcd(repo.root)
+    local s = session.open()
+    local ok, err = pcall(function()
+      assert(s, 'no session opened')
+      if not (opts and opts.unsettled) then
+        M.settle(s)
+      end
+      fn(s, repo)
+      -- Leave nothing running git in a repository about to be removed.
+      wait_idle(s)
+    end)
+    if s and vim.api.nvim_tabpage_is_valid(s.tab) then
+      session.close(s)
+    end
+    vim.cmd.lcd(previous)
+    if not ok then
+      error(err, 0)
+    end
+  end)
+end
+
 --- Redraw, and wait for what is on screen to get its syntax colors.
 function M.redraw_colored()
   vim.cmd.redraw()
