@@ -1704,14 +1704,20 @@ local function reads_worktree(s)
   return true
 end
 
+--- @param s gitview.Session
+--- @param entry gitview.StatusEntry
+--- @return gitview.Source?
+local function read_file(s, entry)
+  return (perf.measure('source', source.for_entry, entry, s.root))
+end
+
 --- Draw whatever is selected, or say why there is nothing to draw.
 ---
 --- The index contents are kept, since staging writes the chosen rows into them.
 ---
 --- @param s gitview.Session
 --- @param keep_unchanged boolean? leave the pane as it is when it already shows
----        what the selection names. Only for a caller that knows the contents
----        cannot have changed; see `refresh`.
+---        what the selection names and that has not changed
 --- @param span gitview.PerfSpan? given, a commit, the working tree or a
 ---        directory is read in the background and the span finished once it is
 ---        drawn; see `show_many`. Anything else ignores it.
@@ -1725,9 +1731,19 @@ function M.show_selected(s, keep_unchanged, span)
   -- A commit and a range are named by sha, so what they compare cannot have
   -- changed and the view already drawn still stands. Whatever reads the working
   -- tree is named by something that says nothing about the contents — a path,
-  -- the working-tree row — and it has to be built again.
-  if keep_unchanged and key and not reads_worktree(s) and key == s.shown_key then
+  -- the working-tree row — and it has to be read again.
+  local kept = keep_unchanged and key ~= nil and key == s.shown_key
+  if kept and not reads_worktree(s) then
     return
+  end
+  local src
+  if kept and s.source then
+    -- Read the file before resetting anything, because its view stays if it has
+    -- not changed.
+    src = read_file(s, s.entries[s.selected.index])
+    if vim.deep_equal(src, s.source) then
+      return
+    end
   end
   s.generation = s.generation + 1
   s.source = nil
@@ -1783,7 +1799,7 @@ function M.show_selected(s, keep_unchanged, span)
     render.notice(s.diff_buf, ('%s   (binary file)'):format(status.label(entry)))
     return
   end
-  local src = perf.measure('source', source.for_entry, entry, s.root)
+  src = src or read_file(s, entry)
   local err = src and src.stored and src.stored.err
   if err then
     render.notice(s.diff_buf, ('%s   %s'):format(status.label(entry), vlib.unreadable_reason(err)))
