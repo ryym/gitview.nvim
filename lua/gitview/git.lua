@@ -82,6 +82,15 @@ function M.run_on_paths(args, cwd, opts)
   return M.run(vim.list_extend({ 'git', '--literal-pathspecs' }, args), cwd, opts)
 end
 
+--- `M.run` for `git log`, whose output is the given format alone, whatever
+--- `log.showSignature` says.
+--- @param args string[] argv after `git log`
+--- @param cwd string
+--- @return gitview.GitResult
+function M.run_log(args, cwd)
+  return M.run(vim.list_extend({ 'git', 'log', '--no-show-signature' }, args), cwd)
+end
+
 --- Start a command that can be stopped with `M.terminate`, and hand its result
 --- to `done` once it exits.
 ---
@@ -550,18 +559,18 @@ end
 --- @return gitview.Commit[]? commits
 --- @return string? err
 function M.log(count, cwd, span)
-  local cmd = { 'git', 'log', '-z', '--format=' .. LOG_FORMAT }
+  local args = { '-z', '--format=' .. LOG_FORMAT }
   if count then
-    vim.list_extend(cmd, { '-n', tostring(count) })
+    vim.list_extend(args, { '-n', tostring(count) })
   end
-  cmd[#cmd + 1] = span and span.to or 'HEAD'
+  args[#args + 1] = span and span.to or 'HEAD'
   if span and span.from then
-    cmd[#cmd + 1] = '^' .. span.from
+    args[#args + 1] = '^' .. span.from
   end
   -- End the revisions, or a file named as one, such as `HEAD`, makes them
   -- ambiguous.
-  cmd[#cmd + 1] = '--'
-  local res = M.run(cmd, cwd)
+  args[#args + 1] = '--'
+  local res = M.run_log(args, cwd)
   if not res.ok then
     return nil, res.stderr
   end
@@ -1112,15 +1121,7 @@ end
 --- @return gitview.CommitDetail? detail
 --- @return gitview.GitError? err
 function M.commit_detail(commit, range, cwd, width)
-  -- `log.showSignature` would put the signature check in front of the format.
-  local log = M.run({
-    'git',
-    'log',
-    '-1',
-    '--no-show-signature',
-    '--format=%an <%ae>%x1f%ad%x1f%B',
-    commit.sha,
-  }, cwd)
+  local log = M.run_log({ '-1', '--format=%an <%ae>%x1f%ad%x1f%B', commit.sha }, cwd)
   if not log.ok then
     return nil, { what = 'git log ' .. commit.sha, stderr = log.stderr }
   end

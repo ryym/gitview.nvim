@@ -127,3 +127,32 @@ test('commit: terminating stops the hooks as well', function()
     assert(not git.has_head(repo.root))
   end)
 end)
+
+test('commit: a signed commit is read without its signature check', function()
+  if vim.fn.executable('ssh-keygen') == 0 then
+    return
+  end
+  local git = require('gitview.git')
+  helpers.with_repo(function(repo)
+    local key = vim.fs.dirname(repo.root) .. '/key'
+    local made = vim.system({ 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key }):wait()
+    assert(made.code == 0, made.stderr)
+    repo.git('config', 'gpg.format', 'ssh')
+    repo.git('config', 'user.signingkey', key .. '.pub')
+    repo.git('config', 'log.showSignature', 'true')
+    repo.write('a.txt', { 'one' })
+    repo.git('add', 'a.txt')
+    repo.git('commit', '-qS', '-m', 'signed')
+    local sha = vim.trim(repo.git('rev-parse', '--short', 'HEAD'))
+    assert(repo.git('log', '--format=%h') ~= sha .. '\n', 'expected git to print the check')
+
+    local commits = assert(git.log(10, repo.root))
+    eq({ sha }, vim.tbl_map(function(c)
+      return c.sha
+    end, commits))
+    eq({ 'signed' }, commit.initial_message(true, repo.root))
+    eq(sha .. ' signed', commit.describe_head(repo.root))
+    local detail = assert(git.commit_detail(commits[1], git.commit_range(commits[1]), repo.root, 80))
+    eq('test <test@example.com>', detail.author)
+  end)
+end)

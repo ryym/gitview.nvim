@@ -47,7 +47,7 @@ end
 --- @return string[]
 function M.initial_message(amend, cwd)
   if amend then
-    local res = git.run({ 'git', 'log', '-1', '--format=%B', 'HEAD' }, cwd)
+    local res = git.run_log({ '-1', '--format=%B', 'HEAD' }, cwd)
     return res.ok and lines_of(res.stdout) or {}
   end
   local path = git_file(cwd, 'MERGE_MSG') or git_file(cwd, 'SQUASH_MSG')
@@ -98,7 +98,7 @@ end
 --- @param cwd string
 --- @return string?
 function M.describe_head(cwd)
-  local res = git.run({ 'git', 'log', '-1', '--format=%h %s', 'HEAD' }, cwd)
+  local res = git.run_log({ '-1', '--format=%h %s', 'HEAD' }, cwd)
   return res.ok and vim.trim(res.stdout) or nil
 end
 
