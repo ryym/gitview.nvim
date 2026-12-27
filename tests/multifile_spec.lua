@@ -1,43 +1,24 @@
 local dlib = require('gitview.diff.lines')
 local helpers = dofile('tests/helpers.lua')
-local hl = require('gitview.diff.highlight')
 local render = require('gitview.diff.render')
+local vlib = require('gitview.diff.view')
 
 local test, eq = _G.test, _G.eq
 
---- Assemble a view the way init.build_view does, so the concatenation rules are
---- exercised without needing a git repository.
 --- @param sources {label:string, name_end:integer?, lang:string, old:string[], new:string[]}[]
 --- @return integer bufnr, gitview.View
 local function build(sources)
-  local lines, files, hunk_rows = {}, {}, {}
-  for _, src in ipairs(sources) do
-    local hunks = dlib.hunks(src.old, src.new)
-    local flines, fhunks = dlib.build(hunks, src.old, src.new, 3)
-    if #lines > 0 then
-      lines[#lines + 1] = { text = '', kind = 'blank' }
-    end
-    lines[#lines + 1] = { text = src.label, kind = 'file', name_end = src.name_end }
-    local offset = #lines
-    files[#files + 1] = {
+  local view = vlib.build(vim.tbl_map(function(src)
+    return {
       path = '/tmp/' .. src.label,
       label = src.label,
-      old_buf = hl.ghost_buffer(src.old, src.lang),
-      new_buf = hl.ghost_buffer(src.new, src.lang),
-      lang = src.lang,
-      row = offset,
+      name_end = src.name_end,
+      ft = src.lang,
+      old_lines = src.old,
+      new_lines = src.new,
     }
-    for _, l in ipairs(flines) do
-      l.file = #files
-      lines[#lines + 1] = l
-    end
-    for _, r in ipairs(fhunks) do
-      hunk_rows[#hunk_rows + 1] = r + offset
-    end
-  end
-  local view = { lines = lines, files = files, hunk_rows = hunk_rows, rev = 'HEAD' }
-  local buf = render.render(view)
-  return buf, view
+  end, sources), 'HEAD', 3, { algorithm = 'histogram', linematch = 0 })
+  return render.render(assert(view)), view
 end
 
 local LUA = {
@@ -383,7 +364,7 @@ test('a changed line is told apart by the color of its number, not a sign', func
 end)
 
 test('a mixed view marks with a bar each row the index has changed', function()
-  local view = require('gitview.diff.view').build({
+  local view = vlib.build({
     {
       label = 'm.txt',
       path = '/tmp/m.txt',
@@ -416,7 +397,7 @@ end)
 --- @param context integer?
 --- @return gitview.View
 local function layer_view(head, index, work, layer, context)
-  local view = require('gitview.diff.view').build({
+  local view = vlib.build({
     {
       label = 'm.txt',
       path = '/tmp/m.txt',
