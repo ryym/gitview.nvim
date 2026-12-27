@@ -2741,6 +2741,18 @@ test('session: a range across a fork says it is not one line of history', functi
   end)
 end)
 
+test('session: a range looked into has no next commit, though its ends share a parent', function()
+  with_session(forked_history, function(s)
+    goto_commit(s, 3)
+    session.set_mark(s)
+    goto_commit(s, 2)
+    session.enter(s)
+    local label = assert(s.scope).label
+    session.step_commit(s, 1)
+    eq(label, assert(s.scope).label)
+  end)
+end)
+
 test('session: a range along one line of history says nothing extra', function()
   with_session(forked_history, function(s)
     goto_commit(s, 4)

@@ -2876,18 +2876,17 @@ end
 
 --- Where the commit being looked into sits in the list, or nothing when the
 --- scope is a range of several, which has no one place to step from.
----
---- Whether it is a range is read from what the scope compares rather than from
---- the mark, which `<Esc>` can clear while the scope stands.
 --- @param s gitview.Session
 --- @param scope gitview.ListScope
 --- @return integer?
 local function scope_place(s, scope)
-  local commit, at = commit_by_sha(s, scope.at)
-  if commit and vim.deep_equal(compare_commit(s, commit).range, scope.range) then
-    return at
+  -- Tell a range by its ends rather than by the mark, because `<Esc>` can clear
+  -- the mark while the scope stands.
+  if scope.first ~= scope.at or scope.range.new ~= scope.at then
+    return nil
   end
-  return nil
+  local _, at = commit_by_sha(s, scope.at)
+  return at
 end
 
 --- Show the row above or below the selected one in the commits list, as `j` and
