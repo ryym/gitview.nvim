@@ -134,13 +134,11 @@ A session re-reads the repository on `R`, after changing the index itself, when 
 entered, and when a poll sees the index written. Polls on the refs of the upstream and the
 default branch, and on the config, re-read only those refs.
 
-The line none of it may cross is changing what the diff pane shows, since nothing the user did would
-account for it:
-
 - **A diff the selection cannot have changed is kept.** A commit or range is named by sha, and a file
   by a path the working tree moves under.
 - **A list that no longer names the selected commit is held back** until the cursor leaves that
-  commit, since the selection follows the row and another commit would take it.
+  commit, since the selection follows the row and another commit would take it. A manual refresh
+  replaces it all the same, being something the user did.
 - **The files pane is allowed to drift.** A file that left the list has nothing left to show.
 - **A refresh during a visual selection waits for its end**, as it would take away the lines about to be
   staged.
