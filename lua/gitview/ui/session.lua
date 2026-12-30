@@ -46,7 +46,7 @@ local M = {}
 --- @field files_notice string? shown in place of the files while there are none
 ---        to show yet: until the first read finishes, or after it failed
 --- @field reading table? the read of the status under way; see `run_job`
---- @field outdated boolean? whether the session has changed the repository since
+--- @field outdated boolean? whether the repository is known to have changed since
 ---        the panes were drawn; see `read_after_change`. Staging from them then
 ---        would write back the state they show, undoing the change, so it waits
 ---        for the read to catch up
@@ -2283,8 +2283,8 @@ local function read_status(s, report, keep_unchanged, follow, log_read, replace_
   end)
 end
 
---- Read everything again after the session has changed the repository. Until
---- then nothing is staged from the panes.
+--- Read everything again after the session has changed the repository, or has
+--- found the panes out of date. Until then nothing is staged from the panes.
 --- @param s gitview.Session
 --- @param follow? {from:gitview.SelectionId, to:gitview.SelectionId} as for
 ---        `read_status`
@@ -3329,8 +3329,8 @@ local function refuses_review(target, op)
   return true
 end
 
---- Refuse to stage from panes the session has made out of date, or while an
---- autosquash or a commit is writing the index, saying why.
+--- Refuse to stage from panes known to be out of date, or while an autosquash or
+--- a commit is writing the index, saying why.
 --- @param s gitview.Session
 --- @return boolean refused
 local function wait_for_read(s)
@@ -3601,7 +3601,7 @@ function M.apply_to_rows(s, op, first, last)
   local stopped, err = index.write(op, file.entry, file.source, rows, s.root)
   if stopped then
     util.warn(stopped)
-    M.refresh(s)
+    read_after_change(s)
     return true
   end
   if err then
