@@ -668,13 +668,14 @@ local function place_next(s, find, row)
   end
 end
 
---- The commits of the list the commits pane shows, or nothing when there is no
---- HEAD to read one from. Notes in `has_head` which it was.
+--- The commits of the list the commits pane shows: none when there is no HEAD
+--- to read them from, and nil, once reported, when git fails. Notes in
+--- `has_head` whether there is a HEAD.
 ---
 --- The review's list ends at HEAD as it is now when the review ends at the
 --- working tree, so that what is committed during the review is in it.
 --- @param s gitview.Session
---- @return gitview.Commit[]
+--- @return gitview.Commit[]?
 local function read_commits(s)
   local span
   if s.listing == 'review' then
@@ -686,6 +687,7 @@ local function read_commits(s)
   s.has_head = commits ~= nil and not (span and span.to) or git.has_head(s.root)
   if not commits and s.has_head then
     util.git_error({ what = 'git log', stderr = err or '' })
+    return nil
   end
   return commits or {}
 end
@@ -2082,6 +2084,7 @@ end
 --- cursor: the selection is re-derived from the row the cursor is on, so the
 --- commit that row now holds would silently be selected in its place. The old
 --- list is kept until the cursor leaves it, and the pane says so in its winbar.
+--- The list is also kept when the log cannot be read.
 ---
 --- Does nothing while an autosquash or a commit runs; the read when it ends
 --- covers what is skipped.
@@ -2094,6 +2097,9 @@ local function read_log(s, id)
     return
   end
   local commits = read_commits(s)
+  if not commits then
+    return
+  end
   if id and id.kind == 'commit' then
     local found = false
     for _, c in ipairs(commits) do
@@ -4232,7 +4238,7 @@ function M.open()
   end, function()
     read_status(s, false, true)
   end)
-  s.commits = read_commits(s)
+  s.commits = read_commits(s) or {}
   reread_refs(s)
   name_buffers(s)
   -- Explicit sides, rather than `:vsplit` and `:split`, which follow

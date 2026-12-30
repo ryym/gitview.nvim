@@ -2903,6 +2903,27 @@ test('session: a manual refresh replaces the list though the log dropped the sel
   end)
 end)
 
+test('session: a refresh keeps the commit list when the log cannot be read', function()
+  with_session(history, function(s)
+    show_commit(s, 2)
+    local before = vim.deepcopy(s.commits)
+    local git = require('gitview.git')
+    local log = git.log
+    git.log = function()
+      return nil, 'boom'
+    end
+    local ok, messages = pcall(notified, function()
+      session.refresh(s)
+      settle(s)
+    end)
+    git.log = log
+    assert(ok, messages)
+    assert(messages[1]:find('boom', 1, true), messages[1])
+    eq(before, s.commits)
+    eq({ kind = 'commit', index = 2 }, s.selected)
+  end)
+end)
+
 test('session: an amend holds the list open for the commit it replaced', function()
   with_session(history, function(s)
     vim.api.nvim_set_current_win(s.commits_win)
