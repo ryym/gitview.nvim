@@ -2185,6 +2185,18 @@ local function in_use(s)
   return M.current() == s and mode ~= 'n' and mode ~= 't'
 end
 
+--- @class gitview.ReadStatusOpts
+--- @field report boolean? whether to tell the user when git fails
+--- @field keep_unchanged boolean? passed on to `show_selected`
+--- @field follow? {from:gitview.SelectionId, to:gitview.SelectionId} what to
+---        select in place of `from`, should it still be selected once read: the
+---        commit an autosquash rewrote, which would otherwise hold the old list
+---        open
+--- @field log_read boolean? whether the log has only just been read, and is not
+---        to be read again
+--- @field replace_commits boolean? whether to replace the commit list even when
+---        the selected commit has left the log
+
 --- Read the uncommitted changes in the background, then redraw both panes.
 ---
 --- Listing untracked files walks the whole working tree, which takes a second in
@@ -2200,16 +2212,8 @@ end
 --- covers what is skipped.
 ---
 --- @param s gitview.Session
---- @param report boolean whether to tell the user when git fails
---- @param keep_unchanged boolean? passed on to `show_selected`
---- @param follow? {from:gitview.SelectionId, to:gitview.SelectionId} what to
----        select in place of `from`, should it still be selected once read: the
----        commit an autosquash rewrote, which would otherwise hold the old list
----        open
---- @param log_read boolean? whether the log has only just been read
---- @param replace_commits boolean? whether to replace the commit list even when
----        the selected commit has left the log
-local function read_status(s, report, keep_unchanged, follow, log_read, replace_commits)
+--- @param opts gitview.ReadStatusOpts
+local function read_status(s, opts)
   if busy(s) then
     return
   end
@@ -2220,7 +2224,7 @@ local function read_status(s, report, keep_unchanged, follow, log_read, replace_
   end, function(raised, entries, err)
     -- Read again later rather than redraw under a visual selection begun
     -- meanwhile, because it would take away the lines being selected.
-    if not report and not raised and in_use(s) then
+    if not opts.report and not raised and in_use(s) then
       s.auto:request()
       return
     end
@@ -2228,7 +2232,7 @@ local function read_status(s, report, keep_unchanged, follow, log_read, replace_
       s.index_read = nil
       if raised then
         util.git_error({ what = 'reading the status', stderr = raised })
-      elseif report then
+      elseif opts.report then
         util.git_error(err)
       end
       -- A list already on screen is still the best there is, but a notice
@@ -2242,8 +2246,8 @@ local function read_status(s, report, keep_unchanged, follow, log_read, replace_
     local id = selection_id(s)
     -- Follow only while the original is still selected and no range is being
     -- chosen: what the user went on to look at meanwhile is theirs to keep.
-    if follow and not s.mark and vim.deep_equal(id, follow.from) then
-      id = follow.to
+    if opts.follow and not s.mark and vim.deep_equal(id, opts.follow.from) then
+      id = opts.follow.to
     end
     -- The first list read puts the cursor on the first file rather than the
     -- first row, which in a tree is the root and shows nothing.
@@ -2256,8 +2260,12 @@ local function read_status(s, report, keep_unchanged, follow, log_read, replace_
     -- the list behind them is off screen, so re-reading it would buy nothing.
     -- Backing out is what reads it again.
     if not s.scope then
-      if not log_read then
-        read_log(s, not replace_commits and id or nil)
+      if not opts.log_read then
+        local hold_for = id
+        if opts.replace_commits then
+          hold_for = nil
+        end
+        read_log(s, hold_for)
       end
     else
       reread_scope(s, s.scope)
@@ -2279,7 +2287,7 @@ local function read_status(s, report, keep_unchanged, follow, log_read, replace_
     -- the user has moved to since is shown already.
     s.from_top = s.discarded ~= nil and vim.deep_equal(s.discarded, s.shown)
     s.discarded = nil
-    redraw_list(s, target, keep_unchanged)
+    redraw_list(s, target, opts.keep_unchanged)
   end)
 end
 
@@ -2287,10 +2295,10 @@ end
 --- found the panes out of date. Until then nothing is staged from the panes.
 --- @param s gitview.Session
 --- @param follow? {from:gitview.SelectionId, to:gitview.SelectionId} as for
----        `read_status`
+---        `gitview.ReadStatusOpts`
 local function read_after_change(s, follow)
   s.outdated = true
-  read_status(s, true, false, follow)
+  read_status(s, { report = true, follow = follow })
 end
 
 --- Re-read the repository and redraw both panes, once the read has finished in
@@ -2318,7 +2326,7 @@ function M.refresh(s, opts)
     util.info(what .. ' is running; the repository is read again once it ends')
     return
   end
-  read_status(s, true, false, nil, false, true)
+  read_status(s, { report = true, replace_commits = true })
 end
 
 --- Follow the list's cursor, replacing a held-back commit list first.
@@ -4236,7 +4244,7 @@ function M.open()
     -- error to report or a commit to follow.
     return M.current() == s and not in_use(s) and not busy(s) and not s.reading
   end, function()
-    read_status(s, false, true)
+    read_status(s, { keep_unchanged = true })
   end)
   s.commits = read_commits(s) or {}
   reread_refs(s)
@@ -4398,7 +4406,7 @@ function M.open()
   -- Once the files are in, the cursor lands on the first of them, unless it has
   -- been moved to the commits in the meantime: the row it is on in the files
   -- pane is the notice's, which stands for nothing and so names no selection.
-  read_status(s, true, true, nil, true)
+  read_status(s, { report = true, keep_unchanged = true, log_read = true })
   return s
 end
 
