@@ -2087,7 +2087,8 @@ end
 --- covers what is skipped.
 ---
 --- @param s gitview.Session
---- @param id gitview.SelectionId? what is selected, named before the re-read
+--- @param id gitview.SelectionId? what is selected, named before the re-read;
+---        nil to replace the list whatever is selected
 local function read_log(s, id)
   if busy(s) then
     return
@@ -2200,7 +2201,9 @@ end
 ---        commit an autosquash rewrote, which would otherwise hold the old list
 ---        open
 --- @param log_read boolean? whether the log has only just been read
-local function read_status(s, report, keep_unchanged, follow, log_read)
+--- @param replace_commits boolean? whether to replace the commit list even when
+---        the selected commit has left the log
+local function read_status(s, report, keep_unchanged, follow, log_read, replace_commits)
   if busy(s) then
     return
   end
@@ -2248,7 +2251,7 @@ local function read_status(s, report, keep_unchanged, follow, log_read)
     -- Backing out is what reads it again.
     if not s.scope then
       if not log_read then
-        read_log(s, id)
+        read_log(s, not replace_commits and id or nil)
       end
     else
       reread_scope(s, s.scope)
@@ -2296,7 +2299,8 @@ end
 --- @param opts? {auto?:boolean} `auto` for a refresh nothing asked for. It may be
 ---        put off, it says nothing when git fails, since the trigger will come
 ---        again and a message per attempt would be noise, and it leaves the diff
----        pane alone when what it shows cannot have changed.
+---        pane alone when what it shows cannot have changed. It also holds the
+---        commit list back when the selected commit has left the log.
 function M.refresh(s, opts)
   if opts and opts.auto then
     s.auto:request()
@@ -2308,7 +2312,7 @@ function M.refresh(s, opts)
     util.info(what .. ' is running; the repository is read again once it ends')
     return
   end
-  read_status(s, true, false)
+  read_status(s, true, false, nil, false, true)
 end
 
 --- Follow the list's cursor, replacing a held-back commit list first.
@@ -2543,8 +2547,8 @@ local function put_away(s, at)
   return { commits = s.commits, stale = s.commits_stale, mark = s.mark, scope = s.scope, at = at }
 end
 
---- Make a list put away the one the commits pane shows, read again as `refresh`
---- would: it went unread while away.
+--- Make a list put away the one the commits pane shows, read again as an
+--- automatic refresh would: it went unread while away.
 --- @param s gitview.Session
 --- @param l gitview.CommitList
 --- @return gitview.ListTarget? target the row its cursor was on, if still there
