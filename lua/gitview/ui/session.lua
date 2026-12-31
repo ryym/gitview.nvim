@@ -2597,6 +2597,19 @@ local function refuses_busy(s)
   return false
 end
 
+--- Refuse while the status is being read, saying why.
+--- @param s gitview.Session
+--- @return boolean refused
+local function refuses_reading(s)
+  if s.reading then
+    -- Refuse rather than run alongside the read: it may hold the index lock,
+    -- which would fail a commit or a rebase.
+    util.info('the status is being read; try again in a moment')
+    return true
+  end
+  return false
+end
+
 --- Ask a yes-or-no question, No by default so that `<CR>` and `<Esc>` keep
 --- things as they are.
 --- @param question string
@@ -2846,10 +2859,7 @@ function M.autosquash(s)
   if refuses_busy(s) then
     return true
   end
-  -- Refuse while the status is being read: `git status` may hold the index
-  -- lock, which would fail the rebase.
-  if s.reading then
-    util.info('the status is being read; try again in a moment')
+  if refuses_reading(s) then
     return true
   end
   if s.scope then
@@ -3158,10 +3168,7 @@ function M.commit_fixup(s)
     util.info('a commit message is being written; commit it or close its window first')
     return
   end
-  -- Refuse while the status is being read: the read may hold the index lock,
-  -- which would fail the commit.
-  if s.reading then
-    util.info('the status is being read; try again in a moment')
+  if refuses_reading(s) then
     return
   end
   local refusal = commit.head_refusal(s.root)
@@ -3197,10 +3204,7 @@ function M.commit(s)
   if refuses_busy(s) then
     return true
   end
-  -- Refuse while the status is being read: the read may hold the index lock,
-  -- which would fail the commit.
-  if s.reading then
-    util.info('the status is being read; try again in a moment')
+  if refuses_reading(s) then
     return true
   end
   if m.amending then
