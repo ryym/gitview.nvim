@@ -115,9 +115,10 @@ whether the line exists in each version (HEAD, index, work tree).
 ## Committing
 
 Open a commit message window by `cc`, or `ca` to amend. Commit by `gC`.
+`cf` commits the staged changes as a `fixup!` of HEAD at once, without the window.
 
 - An interactive hook that reads from the terminal is not supported.
-- To abort committing, hit `gC` again.
+- To abort committing, hit `gC` again in the message window.
 - The `commit.template` and `commit.verbose` configs in Git are ignored.
 
 ## Review mode
@@ -190,6 +191,7 @@ This table describes available actions in GitView with default key mappings.
 | `A`     | `autosquash`               | Fold `fixup!` commits up to HEAD             |       |    ✓    |      |
 | `cc`    | `start_commit`             | Write a commit message                       |   ✓   |    ✓    |  ✓   |
 | `ca`    | `start_amend`              | Write a message amending HEAD                |   ✓   |    ✓    |  ✓   |
+| `cf`    | `commit_fixup`             | Commit the staged changes as a fixup of HEAD |   ✓   |    ✓    |  ✓   |
 | `gC`    | `commit`                   | Commit the message (the message window only) |       |         |      |
 | `s`     | `stage`                    | Stage the file(s) or line(s)                 |   ✓   |         |  ✓   |
 | `u`     | `unstage`                  | Unstage the file(s) or line(s)               |   ✓   |         |  ✓   |

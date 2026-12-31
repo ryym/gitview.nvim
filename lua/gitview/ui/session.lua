@@ -168,8 +168,8 @@ local M = {}
 --- @field note string? what to say in the winbar beyond what is compared
 
 --- @class gitview.Committing
---- @field text string the message
---- @field amend boolean
+--- @field command string the git command, as shown to the user
+--- @field text string? the message, when started from the message window
 --- @field proc vim.SystemObj
 --- @field aborting boolean? whether git has been asked to stop
 
@@ -3059,7 +3059,7 @@ function M.start_commit(s, amend)
     vim.api.nvim_set_current_win(message.windows(s.message.buf)[1])
     return
   end
-  local refusal = commit.refusal(amend, s.root)
+  local refusal = amend and commit.head_refusal(s.root)
   if refusal then
     util.info(refusal)
     return
@@ -3105,7 +3105,7 @@ end
 --- @param res gitview.GitResult
 local function finish_commit(s, c, res)
   s.committing = nil
-  local m = s.message
+  local m = c.text and s.message
   if res.ok then
     util.info('committed ' .. (commit.describe_head(s.root) or ''))
     if m then
@@ -3116,17 +3116,62 @@ local function finish_commit(s, c, res)
       util.info('the commit was aborted')
     else
       local out = res.stderr ~= '' and res.stderr or vim.trim(res.stdout)
-      util.git_error({ what = c.amend and 'git commit --amend' or 'git commit', stderr = out })
+      util.git_error({ what = c.command, stderr = out })
     end
     if m then
       message.lock(m.buf, message_title(s), false)
-    else
+    elseif c.text then
       message.keep('not committed', c.text)
     end
   end
   if M.sessions[s.tab] == s then
     read_after_change(s)
   end
+end
+
+--- Run a commit in the background, locking the message window if it is started from there.
+--- @param s gitview.Session
+--- @param c gitview.Committing
+--- @param start fun(done: fun(res: gitview.GitResult)): vim.SystemObj
+local function run_commit(s, c, start)
+  s.committing = c
+  if c.text then
+    message.lock(s.message.buf, message_title(s), true)
+  end
+  local ok, proc = pcall(start, function(res)
+    finish_commit(s, c, res)
+  end)
+  if ok then
+    c.proc = proc
+  else
+    finish_commit(s, c, { ok = false, code = -1, stdout = '', stderr = proc })
+  end
+end
+
+--- Commit what is staged as a fixup of HEAD.
+--- @param s gitview.Session
+function M.commit_fixup(s)
+  if refuses_busy(s) then
+    return
+  end
+  if s.message then
+    util.info('a commit message is being written; commit it or close its window first')
+    return
+  end
+  -- Refuse while the status is being read: the read may hold the index lock,
+  -- which would fail the commit.
+  if s.reading then
+    util.info('the status is being read; try again in a moment')
+    return
+  end
+  local refusal = commit.head_refusal(s.root)
+  if refusal then
+    util.info(refusal)
+    return
+  end
+  run_commit(s, { command = 'git commit --fixup=HEAD' }, function(done)
+    return commit.start_fixup(s.root, done)
+  end)
 end
 
 --- Commit the message written, or ask whether to abort when committing is
@@ -3167,17 +3212,10 @@ function M.commit(s)
   end
   local text = message.text(m.buf)
   local amend = m.amending ~= nil
-  c = { text = text, amend = amend } --- @type gitview.Committing
-  s.committing = c
-  message.lock(m.buf, message_title(s), true)
-  local ok, proc = pcall(commit.start, text, amend, s.root, function(res)
-    finish_commit(s, c, res)
+  local command = amend and 'git commit --amend' or 'git commit'
+  run_commit(s, { command = command, text = text }, function(done)
+    return commit.start(text, amend, s.root, done)
   end)
-  if ok then
-    c.proc = proc
-  else
-    finish_commit(s, c, { ok = false, code = -1, stdout = '', stderr = proc })
-  end
   return true
 end
 

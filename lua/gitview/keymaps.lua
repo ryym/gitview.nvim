@@ -31,6 +31,7 @@ local SHARED = {
   { 'gs', actions.cycle_shown_changes, 'show staged and unstaged changes, or one alone' },
   { 'cc', actions.start_commit, 'write a commit message' },
   { 'ca', actions.start_amend, 'write a message amending HEAD' },
+  { 'cf', actions.commit_fixup, 'commit what is staged as a fixup of HEAD' },
 }
 
 --- The keys of the window a commit message is written in.

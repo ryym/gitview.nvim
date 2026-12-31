@@ -568,6 +568,17 @@ function M.start_amend()
   return true
 end
 
+--- Commit what is staged as a fixup of HEAD, in the background.
+--- @return boolean
+function M.commit_fixup()
+  local s = whole()
+  if not s then
+    return false
+  end
+  require('gitview.ui.session').commit_fixup(s)
+  return true
+end
+
 --- Commit the message written in the message window, in the background, and
 --- close the window once committed. While committing is under way, asks
 --- whether to abort it instead.
