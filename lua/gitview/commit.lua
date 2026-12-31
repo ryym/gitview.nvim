@@ -1,5 +1,4 @@
---- Committing a message written in Gitview, with the result the CLI's
---- `git commit` would give for the same message.
+--- Committing from Gitview, with the result the CLI's `git commit` would give.
 local git = require('gitview.git')
 
 local M = {}
@@ -13,19 +12,15 @@ local function git_file(cwd, name)
   return path and vim.uv.fs_stat(path) and path or nil
 end
 
---- Why a commit, or an amend, cannot be started now, if it cannot.
---- @param amend boolean
+--- Why HEAD cannot be amended or fixed up now, if it cannot.
 --- @param cwd string
 --- @return string?
-function M.refusal(amend, cwd)
-  if not amend then
-    return nil
-  end
+function M.head_refusal(cwd)
   if not git.has_head(cwd) then
-    return 'there is no commit to amend'
+    return 'there is no commit yet'
   end
   if git_file(cwd, 'MERGE_HEAD') then
-    return 'a merge is in progress; finish it before amending'
+    return 'a merge is in progress; finish it first'
   end
   return nil
 end
@@ -92,6 +87,14 @@ function M.start(message, amend, cwd, done)
   vim.list_extend(cmd, M.cleanup_args(cwd))
   vim.list_extend(cmd, { '-F', '-' })
   return git.start(cmd, cwd, { stdin = message }, done)
+end
+
+--- Start committing what is staged as a fixup of HEAD in the background.
+--- @param cwd string
+--- @param done fun(res: gitview.GitResult)
+--- @return vim.SystemObj
+function M.start_fixup(cwd, done)
+  return git.start({ 'git', 'commit', '--fixup=HEAD' }, cwd, nil, done)
 end
 
 --- HEAD as the user would name it after committing: `a1b2c3d subject`.

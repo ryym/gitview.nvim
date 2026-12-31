@@ -32,7 +32,7 @@ everything around it is drawn or concealed.
 | `discard`                   | Throwing away unstaged changes of the working tree     |
 | `review`                    | Which files of a review are checked off                |
 | `autosquash`                | Folding fixup commits in, by a rebase                  |
-| `commit`, `ui/message`      | Committing a message written in the session            |
+| `commit`, `ui/message`      | Committing, with a written message or as a fixup       |
 | `util`, `perf`              | Helpers, and timing; see [performance](performance.md) |
 
 The dependencies run one way:
